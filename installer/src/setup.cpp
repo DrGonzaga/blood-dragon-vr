@@ -253,8 +253,6 @@ static bool compatFixFound(const wstring& g) {
     }
     return false;
 }
-// The loader in use: what install.ini says, else whichever of ours is in bin, else the default.
-static int currentLoader(const wstring& g);
 
 // Accepts the game folder, its bin folder or the exe itself, typed with or without quotes.
 static wstring normaliseGameDir(wstring d) {
@@ -483,6 +481,70 @@ static wstring openXrRuntime() {
     return regString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime", KEY_WOW64_32KEY);
 }
 
+// ---------------------------------------------------------------- harden1 (v0.74): checks for what goes wrong on players' PCs
+
+// The DLL names Windows lets a game folder file stand in for: the mod uses two, other mods and overlays the rest.
+static const wchar_t* kProxyNames[] = {L"version.dll", L"dinput8.dll", L"dxgi.dll", L"d3d11.dll", L"d3d9.dll", L"winmm.dll",
+                                       L"dsound.dll", L"xinput1_3.dll", L"xinput9_1_0.dll", L"wininet.dll", L"winhttp.dll"};
+// Other mods' DLLs in bin (ReShade, other loaders): named so a player knows what else hooks the game.
+static vector<wstring> foreignDlls(const wstring& g) {
+    vector<wstring> out;
+    for (auto n : kProxyNames) {
+        wstring p = binDir(g) + L"\\" + n;
+        if (fileExists(p) && !isOurDll(p)) out.push_back(n);
+    }
+    return out;
+}
+// The build name inside a copy of the mod ("fc3vr phase6 <build> loaded ..."), empty if none.
+static wstring modBuildOf(const wstring& p) {
+    std::string d;
+    if (!readFile(p, d)) return {};
+    size_t i = d.find("fc3vr phase6 ");
+    if (i == std::string::npos) return {};
+    size_t e = d.find(' ', i + 13);
+    return e == std::string::npos ? wstring() : utf8(d.substr(i + 13, e - i - 13));
+}
+// 32 or 64 from a program file's header, 0 if it can't be read.
+static int peBits(const wstring& p) {
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    unsigned char b[4096];
+    DWORD got = 0;
+    ReadFile(h, b, sizeof b, &got, nullptr);
+    CloseHandle(h);
+    if (got < 0x40 || b[0] != 'M' || b[1] != 'Z') return 0;
+    DWORD pe = b[0x3c] | b[0x3d] << 8 | b[0x3e] << 16 | (DWORD)b[0x3f] << 24;
+    if (pe + 6 > got || memcmp(b + pe, "PE\0\0", 4)) return 0;
+    WORD m = b[pe + 4] | b[pe + 5] << 8;
+    return m == 0x14c ? 32 : m == 0x8664 ? 64 : 0;
+}
+// The runtime DLL a runtime's json file names (same rules as the mod: relative paths are from the json's folder).
+static wstring runtimeLibrary(const wstring& json) {
+    std::string raw;
+    if (json.empty() || !readFile(json, raw)) return {};
+    size_t k = raw.find("\"library_path\"");
+    if (k == std::string::npos) return {};
+    size_t q = raw.find('"', raw.find(':', k) + 1);
+    if (q == std::string::npos) return {};
+    std::string v;
+    for (size_t i = q + 1; i < raw.size() && raw[i] != '"'; ++i) {
+        if (raw[i] == '\\' && i + 1 < raw.size()) ++i;
+        v += raw[i];
+    }
+    wstring lib = slashes(utf8(v));
+    bool absolute = (lib.size() > 1 && lib[1] == L':') || (!lib.empty() && lib[0] == L'\\');
+    return absolute ? lib : parentDir(json) + L"\\" + lib;
+}
+// 32 = fine, 64 = 64-bit only (won't run this 32-bit game), -1 = registered but the file is missing, 0 = none set
+static int runtimeBits() {
+    wstring j = openXrRuntime();
+    if (j.empty()) return 0;
+    wstring lib = runtimeLibrary(j);
+    if (lib.empty() || !fileExists(lib)) return -1;
+    int b = peBits(lib);
+    return b ? b : -1;
+}
+
 static wstring stateGet(const wstring& g, const wchar_t* key) {
     wchar_t buf[1024];
     GetPrivateProfileStringW(L"install", key, L"", buf, 1024, stateFile(g).c_str());
@@ -506,6 +568,70 @@ struct InstallOptions {
 struct UninstallOptions {
     bool keepIni = true, undoLaa = true, unlock = true, removeShortcut = true;
 };
+
+// harden1 (v0.74): the game writes its settings file (Documents\\My Games\\Far Cry 3 Blood Dragon\\GamerProfile.xml) the
+// first time it runs, full screen at 1280x720. Players who start the VR mod before ever starting the game got that
+// first run full screen, which the mod can't put in the headset properly ("start the game once without the mod" was a
+// manual step). Setup now writes the game's own first-run file, windowed, when there is none. Only when there is none:
+// an existing file is the player's and the mod keeps it right for VR at every start.
+static const char* kProfileTemplate =
+    "<GamerProfile>\r\n"
+    "	<SoundProfile MusicEnabled=\"1\" MasterVolume=\"100\" Language=\"%LANG%\" />\r\n"
+    "	<RenderProfile MSAALevel=\"2\" AlphaToCoverage=\"1\" SSAOLevel=\"1\" SDSM=\"0\" ResolutionX=\"1280\" ResolutionY=\"720\" Quality=\"optimal\" QualityEditor=\"editor_ps3\" Fullscreen=\"0\" Borderless=\"0\" UseD3D11=\"1\" D3D11MultithreadedRendering=\"0\" WidescreenLetterbox=\"0\" UseWidescreenFOV=\"1\" FOVScaleFactor=\"0.9975\" EnableSubResolution=\"0\" SubResolutionX=\"960\" SubResolutionY=\"540\" VSync=\"0\" RefreshRate=\"0\" DisableMip0Loading=\"0\" GPUMaxBufferedFrames=\"1\" ShowFPS=\"0\" Brightness=\"1\" Contrast=\"1\" GammaRamp=\"1\" AllowAsynchShaderLoading=\"1\">\r\n"
+    "		<CustomQuality>\r\n"
+    "			<quality ResolutionX=\"1280\" ResolutionY=\"720\" EnvironmentQuality=\"high\" AntiPortalQuality=\"default\" PortalQuality=\"medium\" PostFxQuality=\"high\" TextureQuality=\"high\" TextureResolutionQuality=\"high\" WaterQuality=\"high\" DepthPassQuality=\"high\" VegetationQuality=\"high\" TerrainQuality=\"high\" GeometryQuality=\"high\" AmbientQuality=\"high\" DeferredAmbientQuality=\"medium\" ShadowQuality=\"high\" EditorQuality=\"\" Hdr=\"1\" HdrFP32=\"0\" ReflectionHdr=\"1\" EnableVertexBinding=\"1\" id=\"custom\" />\r\n"
+    "		</CustomQuality>\r\n"
+    "	</RenderProfile>\r\n"
+    "	<NetworkProfile VoiceChatEnabled=\"1\" CustomMapMaxUploadRateInBitsOnline=\"10240000\" OnlineEnginePort=\"9000\" OnlineServicePort=\"9001\" FileTransferHostPort=\"9002\" FileTransferClientPort=\"9003\" LanHostBroadcastPort=\"9004\" LanClientBroadcastPort=\"9005\" ScanFreePorts=\"1\" ScanPortRange=\"1000\" ScanPortStart=\"9000\" SessionProvider=\"\" MaxUploadInbpsOnline=\"10240000\">\r\n"
+    "		<Accounts />\r\n"
+    "	</NetworkProfile>\r\n"
+    "	<GameProfile />\r\n"
+    "	<ProfileSpecificGameProfile Sensitivity=\"1\" Invert_x=\"0\" Invert_y=\"0\" DefaultFlickFireDirection_y=\"0\" UseMouseSmooth=\"1\" Smoothness=\"0.2\" Smoothness_Ironsight=\"0.2\" HelpCrosshair=\"1\" Gamepad_vibration=\"1\" UseRoadSignHilight=\"1\" UseSubtitles=\"0\" TaggingEnabled=\"1\" WikiUpdatedEnabled=\"1\" CollectibleUpdatedEnabled=\"1\" TutorialUpdatedEnabled=\"1\" ObjectiveReminderEnabled=\"1\" CraftingTipsEnabled=\"1\" DisplayXPEnabled=\"1\" DetectionIndicatorEnabled=\"1\" HitIndicatorEnabled=\"1\" GrenadeIndicatorEnabled=\"1\" UseAmbx=\"0\" UseGamePad=\"1\" GamepadAnswered=\"1\" Autosave=\"1\" Machete=\"0\" IronsightToggleMode=\"0\">\r\n"
+    "		<FireConfig QualitySetting=\"VeryHigh\" />\r\n"
+    "	</ProfileSpecificGameProfile>\r\n"
+    "	<RealTreeProfile Quality=\"VeryHigh\" />\r\n"
+    "	<EngineProfile>\r\n"
+    "		<PhysicConfig QualitySetting=\"VeryHigh\" />\r\n"
+    "		<QcConfig GatherFPS=\"1\" GatherAICnt=\"1\" GatherDialogs=\"0\" IsQcTester=\"0\" />\r\n"
+    "		<InputConfig />\r\n"
+    "		<ZoneConfig />\r\n"
+    "	</EngineProfile>\r\n"
+    "	<UplayProfile LockString=\"\" />\r\n"
+    "</GamerProfile>\r\n"
+;
+
+// The folders the game may use for its profile (Documents can be moved to OneDrive): the same list as the mod (gfx.cpp).
+static vector<wstring> profileDirs() {
+    vector<wstring> out;
+    wchar_t* docs = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs))) out.push_back(docs), CoTaskMemFree(docs);
+    wchar_t env[MAX_PATH];
+    if (GetEnvironmentVariableW(L"OneDrive", env, MAX_PATH)) out.push_back(wstring(env) + L"\\Documents");
+    if (GetEnvironmentVariableW(L"USERPROFILE", env, MAX_PATH)) out.push_back(wstring(env) + L"\\OneDrive\\Documents");
+    for (auto& d : out) d += L"\\My Games\\Far Cry 3 Blood Dragon";
+    return out;
+}
+// "" = written, "there" = the player has one already, otherwise what went wrong.
+static wstring makeProfileIfNone(const wstring& g) {
+    vector<wstring> dirs = profileDirs();
+    for (auto& d : dirs) if (fileExists(d + L"\\GamerProfile.xml")) return L"there";
+    if (dirs.empty()) return L"no Documents folder";
+    wstring lang = regString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Ubisoft\\Far Cry 3 Blood Dragon", L"language", KEY_WOW64_32KEY);
+    if (lang.empty() || lang.find_first_of(L"\"<>&") != wstring::npos) lang = L"English";
+    (void)g;
+    std::string xml = kProfileTemplate;
+    size_t at = xml.find("%LANG%");
+    if (at != std::string::npos) xml.replace(at, 6, std::string(lang.begin(), lang.end()));
+    SHCreateDirectoryExW(nullptr, dirs[0].c_str(), nullptr);
+    wstring err;
+    return writeFile(dirs[0] + L"\\GamerProfile.xml", xml.data(), xml.size(), &err) ? L"" : err;
+}
+
+// harden1: what to do when antivirus takes the mod's files.
+static const wchar_t* kAvHelp =
+    L"It is a false alarm: the mod is open source (github.com/DrGonzaga/blood-dragon-vr). In Windows Security open "
+    L"Virus & threat protection > Protection history, pick the Blood Dragon VR item and choose Actions > Allow (or Restore). "
+    L"Other antivirus: allow the game's bin folder. Then run Setup again.";
 
 // Returns an empty string on success, otherwise what failed.
 static wstring doInstall(const wstring& g, const InstallOptions& o, const Step& ui) {
@@ -553,7 +679,24 @@ static wstring doInstall(const wstring& g, const InstallOptions& o, const Step& 
     if (!resource(IDR_MODDLL, &dll, &dllN)) { ui.end(false, L""); return L"This setup program is damaged (no mod inside)."; }
     if (!writeFile(bin + L"\\" + use, dll, dllN, &err)) {
         ui.end(false, L"");
-        return L"Could not write " + use + L": " + err;
+        // 225/226: Windows says a virus was found; 5: access denied, which antivirus also causes
+        bool av = err.find(L"error 225)") != wstring::npos || err.find(L"error 226)") != wstring::npos || err.find(L"error 5)") != wstring::npos;
+        return L"Could not write " + use + L": " + err + (av ? L". " + wstring(kAvHelp) : wstring());
+    }
+    // harden1: antivirus (Windows Security included) can quarantine a new DLL a moment after it is written. Look again
+    // after a few seconds, so the player hears about it here, not as a game that silently starts flat.
+    {
+        bool still = true;  // must still be there at each of 3 looks, a second apart
+        for (int i = 0; i < 3 && still; ++i) {
+            Sleep(1000);
+            std::string back;
+            still = readFile(bin + L"\\" + use, back) && back.size() == dllN && !memcmp(back.data(), dll, dllN);
+        }
+        if (!still) {
+            ui.end(false, L"removed by antivirus?");
+            return L"The mod file bin\\" + use + L" was removed or changed a moment after Setup wrote it. That is almost always "
+                   L"Windows Security or another antivirus. " + kAvHelp;
+        }
     }
     // one active copy only: our dll under the other name goes; another mod's file under that name stays
     // (the mod starts once per game even if both load)
@@ -690,6 +833,20 @@ static wstring doInstall(const wstring& g, const InstallOptions& o, const Step& 
         ui.end(true, L"skipped");
     }
 
+    ui.begin(L"Game settings file for VR (GamerProfile.xml)");
+    {
+        wstring r = makeProfileIfNone(g);
+        ui.end(r.empty() || r == L"there", r.empty() ? L"made (windowed, as VR needs)" : r == L"there" ? L"yours kept (the mod keeps it right for VR)" : L"skipped: " + r);
+    }
+
+    ui.begin(L"Looking for other mods and old copies in bin");
+    {  // harden1: say what else hooks the game (ReShade, other loaders); our own other copy was removed above
+        vector<wstring> f = foreignDlls(g);
+        wstring names;
+        for (auto& n : f) names += (names.empty() ? L"" : L", ") + n;
+        ui.end(true, f.empty() ? L"none" : L"other mods: " + names);
+    }
+
     ui.begin(L"Desktop shortcut");
     if (o.shortcut) {
         wstring lnk = desktopShortcut(g);
@@ -741,12 +898,6 @@ static bool isOurDll(const wstring& p) {
     return d.find("fc3vr.ini") != std::string::npos || d.find("f\0c\0""3\0v\0r\0", 0, 10) != std::string::npos;
 }
 
-static int currentLoader(const wstring& g) {
-    wstring s = lower(stateGet(g, L"Loader"));
-    if (s == L"dinput8.dll") return 1;
-    if (s == L"version.dll") return 0;
-    return isOurDll(binDir(g) + L"\\dinput8.dll") && !isOurDll(binDir(g) + L"\\version.dll") ? 1 : 0;
-}
 
 static wstring doUninstall(const wstring& g, const UninstallOptions& o, const Step& ui) {
     const wstring bin = binDir(g), mod = modDir(g), bak = mod + L"\\backup";
@@ -1120,7 +1271,13 @@ static void statusLines(int y) {
     wstring xr = openXrRuntime();
     put(10, y + 2, L"OpenXR   ", A(LCYAN, BLUE));
     if (xr.empty()) put(19, y + 2, L"no 32-bit runtime found (see Setup tips)", A(YELLOW, BLUE));
-    else put(19, y + 2, shorten(fileName(xr), 58) + (lower(xr).find(L"virtualdesktop") != wstring::npos ? L"  (Virtual Desktop)" : L""), A(WHITE, BLUE));
+    else {
+        int bits = runtimeBits();  // harden1: Pimax's runtime is registered for 32-bit games but is 64-bit only (GitHub #7)
+        wstring note = bits == 64 ? L"  64-BIT ONLY: won't work (see tips)" : bits < 0 ? L"  FILE MISSING (reinstall it)" : L"";
+        put(19, y + 2, shorten(fileName(xr), note.empty() ? 58 : 58 - (int)note.size()) +
+                           (note.empty() && lower(xr).find(L"virtualdesktop") != wstring::npos ? L"  (Virtual Desktop)" : note),
+            note.empty() ? A(WHITE, BLUE) : A(YELLOW, BLUE));
+    }
 }
 
 // A dialog box in the middle of the screen. Returns the chosen button, or -1 for Esc.
@@ -1438,6 +1595,168 @@ static wstring runSteps(const wstring& title, int total, std::function<wstring(c
     return err;
 }
 
+// harden1: one text file with everything a bug report needs, on the desktop, ready to attach on GitHub.
+static std::string narrow(const wstring& w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? n - 1 : 0, '\0');
+    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &s[0], n, nullptr, nullptr);
+    return s;
+}
+static void appendFile(std::string& out, const char* title, const wstring& p, size_t tail) {
+    std::string d;
+    out += "\r\n===== ";
+    out += title;
+    out += " (";
+    out += narrow(p) + ") =====\r\n";
+    if (!readFile(p, d)) { out += "(not there)\r\n"; return; }
+    if (d.size() > tail) out += "(only the last part)\r\n", d = d.substr(d.size() - tail);
+    out += d;
+    if (out.back() != '\n') out += "\r\n";
+}
+static wstring makeReport(const wstring& g) {
+    std::string r;
+    auto line = [&](const std::string& k, const wstring& v) { r += k + ": " + narrow(v) + "\r\n"; };
+    r += "Blood Dragon VR problem report\r\n";
+    line("Setup", kBuild);
+    line("Made", stamp());
+    // Windows version (RtlGetVersion tells the truth; GetVersionEx doesn't)
+    {
+        typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW*);
+        OSVERSIONINFOW v = {sizeof v};
+        auto f = (RtlGetVersionFn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+        if (f && f(&v) == 0) line("Windows", std::to_wstring(v.dwMajorVersion) + L"." + std::to_wstring(v.dwMinorVersion) + L" build " + std::to_wstring(v.dwBuildNumber));
+    }
+    line("Logical processors", std::to_wstring(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)));
+    {
+        MEMORYSTATUSEX m = {sizeof m};
+        GlobalMemoryStatusEx(&m);
+        line("Memory", std::to_wstring((unsigned)(m.ullTotalPhys >> 30)) + L" GB");
+        DISPLAY_DEVICEW dd = {sizeof dd};
+        wstring gpus;
+        for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i, dd.cb = sizeof dd)
+            if (gpus.find(dd.DeviceString) == wstring::npos) gpus += (gpus.empty() ? L"" : L"; ") + wstring(dd.DeviceString);
+        line("Graphics", gpus);
+    }
+    wstring xr = openXrRuntime();
+    int bits = runtimeBits();
+    line("OpenXR runtime (32-bit)", xr.empty() ? L"none" : xr);
+    line("Runtime DLL", runtimeLibrary(xr) + (bits == 32 ? L" (32-bit, fine)" : bits == 64 ? L" (64-BIT ONLY)" : bits < 0 ? L" (missing)" : L""));
+    {
+        HKEY k;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1\\AvailableRuntimes", 0, KEY_READ | KEY_WOW64_32KEY, &k) == ERROR_SUCCESS) {
+            for (DWORD i = 0; i < 32; ++i) {
+                wchar_t n[MAX_PATH];
+                DWORD nl = MAX_PATH, t = 0, v = 0, vl = sizeof v;
+                if (RegEnumValueW(k, i, n, &nl, nullptr, &t, (BYTE*)&v, &vl) != ERROR_SUCCESS) break;
+                line("Other 32-bit runtime", wstring(n) + (v ? L" (disabled)" : L""));
+            }
+            RegCloseKey(k);
+        }
+    }
+    line("Game folder", g.empty() ? L"not chosen" : g);
+    if (!g.empty()) {
+        line("Engine DLL", std::to_wstring(engineDllSize(g)) + L" bytes (" +
+                               (isUbiCopy(g) ? L"Ubisoft Connect" : knownGameVersion(g) ? L"Steam" : L"UNKNOWN version") + L")");
+        wstring err;
+        int laa = largeAddress(gameExe(g), 0, &err);
+        line("4 GB patch", laa == 1 ? L"on" : laa == 0 ? L"OFF" : L"can't read: " + err);
+        line("Steam copy", steamManifest(g).empty() ? L"no" : L"yes");
+        line("Windows CPU compatibility fix", compatFixFound(g) ? L"yes" : L"no");
+        line("Compatibility settings on the exe", regString(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", gameExe(g).c_str(), 0) +
+                                                      regString(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", gameExe(g).c_str(), KEY_WOW64_64KEY));
+        for (auto n : kProxyNames) {
+            wstring p = binDir(g) + L"\\" + n;
+            if (!fileExists(p)) continue;
+            wstring b = modBuildOf(p);
+            line(std::string("bin\\") + narrow(n), isOurDll(p) ? L"Blood Dragon VR, build " + (b.empty() ? L"?" : b) : L"ANOTHER MOD'S FILE");
+        }
+        appendFile(r, "install.ini", stateFile(g), 64 << 10);
+        appendFile(r, "fc3vr-state.ini", binDir(g) + L"\\fc3vr-state.ini", 64 << 10);
+        appendFile(r, "fc3vr.ini", binDir(g) + L"\\fc3vr.ini", 512 << 10);
+        appendFile(r, "fc3vr.log", binDir(g) + L"\\fc3vr.log", 1536 << 10);
+        appendFile(r, "fc3vr.old.log (the run before, if the log was full)", binDir(g) + L"\\fc3vr.old.log", 256 << 10);
+    }
+    wchar_t la[MAX_PATH];
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) {
+        wstring alt = wstring(la) + L"\\BloodDragonVR\\fc3vr.log";
+        if (fileExists(alt)) appendFile(r, "fc3vr.log in AppData (the game folder couldn't be written)", alt, 1024 << 10);
+    }
+    wchar_t desk[MAX_PATH];
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk))) return {};
+    wstring out = wstring(desk) + L"\\BloodDragonVR-report-" + stamp() + L".txt";
+    return writeFile(out, r.data(), r.size(), nullptr) ? out : wstring();
+}
+
+static void reportFlow() {
+    wstring out = makeReport(g_game);
+    auto done = [] { frame(L"Enter = Continue"); };
+    if (out.empty()) {
+        dialog(L"Report not made", {L"Setup couldn't write the report to your desktop."}, {L"OK"}, kErr, done);
+        return;
+    }
+    dialog(L"Problem report made", {
+        L"It is on your desktop:", fileName(out), L"",
+        L"Attach it to your report on GitHub (drag it into the box). It holds your PC's details, the mod's settings and "
+        L"its log. Folder paths in it show your Windows user name: have a look before you post if that matters to you."},
+        {L"OK"}, kDlg, done);
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + out + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+// harden1: Steam's first-run script tells Ubisoft's launcher where the Steam copy is. Installing and then
+// removing a Ubisoft Connect copy deletes those values, and the Steam copy then stops at the Ubisoft splash
+// ("Game installation not found"). These are the values Steam's script writes, for the chosen Steam copy.
+static wstring repairSteamRegistration(const wstring& g) {
+    const wchar_t* key = L"SOFTWARE\\Ubisoft\\Far Cry 3 Blood Dragon";
+    wstring lang = regString(HKEY_LOCAL_MACHINE, key, L"language", KEY_WOW64_32KEY);
+    if (lang.empty()) lang = L"English";
+    const wstring updater = binDir(g) + L"\\FC3BDUpdaterSteam.exe";
+    for (REGSAM view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
+        HKEY k;
+        auto sz = [&](HKEY h, const wchar_t* n, const wstring& v) {
+            return RegSetValueExW(h, n, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+        };
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, nullptr, 0, KEY_WRITE | view, nullptr, &k, nullptr) != ERROR_SUCCESS)
+            return L"Windows refused the change (run Setup as administrator).";
+        bool ok = sz(k, L"ExecutableName", L"bin\\FC3BDUpdaterSteam.exe") && sz(k, L"installdir", g) && sz(k, L"SKU", L"WW_STEAM") &&
+                  sz(k, L"version", L"1.02") && sz(k, L"language", lang) && sz(k, L"llang", lang);
+        RegCloseKey(k);
+        if (ok && RegCreateKeyExW(HKEY_LOCAL_MACHINE, (wstring(key) + L"\\1.00").c_str(), 0, nullptr, 0, KEY_WRITE | view, nullptr, &k, nullptr) == ERROR_SUCCESS)
+            ok = sz(k, L"v", L"v"), RegCloseKey(k);
+        if (ok && RegCreateKeyExW(HKEY_LOCAL_MACHINE, (wstring(key) + L"\\GameUpdate").c_str(), 0, nullptr, 0, KEY_WRITE | view, nullptr, &k, nullptr) == ERROR_SUCCESS)
+            ok = sz(k, L"execPath", updater) && sz(k, L"info", L"b596e83084bd4510a38e7a902a399a26") && sz(k, L"installdir", g), RegCloseKey(k);
+        if (!ok) return L"Windows refused part of the change (run Setup as administrator).";
+    }
+    for (const wchar_t* hk : {L"SOFTWARE\\Ubisoft\\Far Cry 3 Blood Dragon", L"SOFTWARE\\WOW6432Node\\Ubisoft\\Far Cry 3 Blood Dragon"}) {
+        HKEY k;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, hk, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
+            wstring v = L"bin\\fc3_blooddragon_d3d11.exe";
+            RegSetValueExW(k, L"ExecutableName", 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
+            RegCloseKey(k);
+        }
+    }
+    return L"";
+}
+
+static void steamRepairFlow() {
+    auto done = [] { frame(L"Enter = Continue"); };
+    if (!chooseGame()) return;
+    if (steamManifest(g_game).empty()) {
+        dialog(L"Not a Steam copy", {L"This repair is only for the Steam copy of the game. The chosen folder isn't one:", shorten(g_game, 54)},
+               {L"OK"}, kDlg, done);
+        return;
+    }
+    int c = dialog(L"Repair Steam registration", {
+        L"Use this when the Steam copy stops at the Ubisoft splash screen or says \"Game installation not found\", "
+        L"usually after a Ubisoft Connect copy of the game was uninstalled.",
+        L"", L"Setup writes the values Steam's own first-run setup writes, pointing at:", shorten(g_game, 54)},
+        {L"Repair", L"Back"}, kDlg, done, 1);
+    if (c != 0) return;
+    wstring err = repairSteamRegistration(g_game);
+    dialog(err.empty() ? L"Repaired" : L"Repair failed",
+           {err.empty() ? L"Done. Start the game from the Blood Dragon VR shortcut. If Steam asks to update the game, cancel." : err},
+           {L"OK"}, err.empty() ? kDlg : kErr, done);
+}
+
 static void installFlow() {
     if (!chooseGame()) return;
     if (!knownGameVersion(g_game)) {
@@ -1453,7 +1772,11 @@ static void installFlow() {
     }
     InstallOptions o;
     const bool compat = compatFixFound(g_game);
-    o.dinput8 = compat || currentLoader(g_game) == 1;
+    // harden1 (v0.74): dinput8.dll is the default. The game's engine always loads it, while version.dll is skipped when
+    // Windows' CPU compatibility fix is on (GitHub #1). Only another mod's dinput8.dll already in bin keeps version.dll.
+    const wstring di8 = binDir(g_game) + L"\\dinput8.dll";
+    const bool foreignDi8 = fileExists(di8) && !isOurDll(di8);
+    o.dinput8 = compat || !foreignDi8;
     bool hasIni = fileExists(binDir(g_game) + L"\\fc3vr.ini") || fileExists(binDir(g_game) + L"\\" + kPromptsName);
     bool reinstall = fileExists(stateFile(g_game));
     vector<Check> c = {
@@ -1468,16 +1791,20 @@ static void installFlow() {
                                  L"Locks Steam's update file for Blood Dragon so an update can't undo the mod. Setup can undo it.", &o.steamLock});
     else
         o.steamLock = false;
-    c.push_back({compat ? L"Load the mod as dinput8.dll (needed: Windows CPU fix found)" : L"Load the mod as dinput8.dll (only if VR didn't start)",
-                 L"For players who fixed the game's start-up crash on CPUs with many threads with a Windows compatibility fix: "
-                 L"that fix stops version.dll loading. See Setup tips.", &o.dinput8});
+    c.push_back({compat ? L"Load the mod as dinput8.dll (needed: Windows CPU fix found)"
+                        : foreignDi8 ? L"Load the mod as dinput8.dll (another mod's dinput8.dll is there)"
+                                     : L"Load the mod as dinput8.dll (recommended)",
+                 foreignDi8 ? L"Another mod uses dinput8.dll. Ticked, Setup backs it up and replaces it (uninstall puts it back); "
+                              L"unticked, the mod loads as version.dll and the other mod stays."
+                            : L"dinput8.dll always loads; version.dll is skipped when Windows' CPU compatibility fix is on. "
+                              L"Untick to use version.dll as before.", &o.dinput8});
     if (hasIni)
         c.push_back({L"Keep my current settings (fc3vr.ini, bdvr-prompts.txt)",
                      L"Untick to start again from the default settings. Your current file is backed up either way.", &o.keepIni});
     if (!checklist(reinstall ? L"Update Blood Dragon VR" : L"Install Blood Dragon VR", c,
                    reinstall ? L"\x25BA  UPDATE NOW  \x25C4" : L"\x25BA  INSTALL NOW  \x25C4", tickBackground))
         return;
-    wstring err = runSteps(L"Installing", 11, [&](const Step& ui) { return doInstall(g_game, o, ui); });
+    wstring err = runSteps(L"Installing", 13, [&](const Step& ui) { return doInstall(g_game, o, ui); });
     auto done = [] { frame(L"Enter = Continue"); };
     if (!err.empty()) {
         dialog(L"Install stopped", {err, L"Nothing else was changed after this point. You can run Setup again."}, {L"OK"}, kErr, done);
@@ -1488,7 +1815,11 @@ static void installFlow() {
         L"",
         L"1. NVIDIA cards: set Threaded optimization to Off in NVIDIA Control Panel (see Setup tips). AMD: nothing to set.",
         L"2. Connect the headset to the PC in Virtual Desktop.",
-        L"3. Start the game from the Blood Dragon VR shortcut on your desktop."},
+        L"3. Start the game from the Blood Dragon VR shortcut on your desktop.",
+        runtimeBits() == 64 ? L"WARNING: your OpenXR runtime is 64-bit only and won't run this game. Set SteamVR (2.17 or later) or "
+                              L"Virtual Desktop (VDXR) as OpenXR runtime."
+        : runtimeBits() == 0 ? L"WARNING: no 32-bit OpenXR runtime is set. Set SteamVR (2.17 or later) or Virtual Desktop (VDXR) as OpenXR runtime."
+                             : L""},
         {L"Controls guide", L"Setup tips", L"Main menu"}, kDlg, done);
     if (c2 == 0) openPictures();
     else if (c2 == 1) viewTips();
@@ -1550,14 +1881,17 @@ static int interactive(bool uninstallOnly) {
         bool installed = !g_game.empty() && fileExists(stateFile(g_game));
         vector<wstring> items = {installed ? L"1  Update Blood Dragon VR" : L"1  Install Blood Dragon VR",
                                  L"2  Uninstall", L"3  Controls guide  (opens the PDF)",
-                                 L"4  Setup tips  (NVIDIA, Ubisoft, starting up)", L"5  Exit"};
+                                 L"4  Setup tips  (NVIDIA, Ubisoft, starting up)",
+                                 L"5  Make a problem report  (for GitHub)", L"6  Repair Steam registration", L"7  Exit"};
         int c = menu(L"Main menu", items, sel, 12, 54, mainBackground);
-        if (c < 0 || c == 4) break;
+        if (c < 0 || c == 6) break;
         sel = c;
         if (c == 0) installFlow();
         else if (c == 1) uninstallFlow(false);
         else if (c == 2) openPictures();
         else if (c == 3) viewTips();
+        else if (c == 4) reportFlow();
+        else if (c == 5) steamRepairFlow();
     }
     consoleDone();
     return 0;
@@ -1583,7 +1917,8 @@ static int scripted(bool install, const wstring& dir, const vector<wstring>& fla
         o.steamLock = !has(L"/nolock");
         o.shortcut = !has(L"/noshortcut");
         o.keepIni = !has(L"/resetini");
-        o.dinput8 = has(L"/dinput8") || (!has(L"/version") && (compatFixFound(g) || currentLoader(g) == 1));
+        const wstring di8 = binDir(g) + L"\\dinput8.dll";
+        o.dinput8 = has(L"/dinput8") || (!has(L"/version") && (compatFixFound(g) || !(fileExists(di8) && !isOurDll(di8))));
         err = doInstall(g, o, ui);
     } else {
         UninstallOptions o;

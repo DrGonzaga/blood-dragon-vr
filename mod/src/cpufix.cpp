@@ -6,7 +6,7 @@
 // wraps), so the loop never ends and i runs off the stack. Windows' ProcessorCountLie fix hides it by
 // reporting fewer CPUs, but that fix also stops our version.dll loading.
 // Here only systemdetection.dll's own GetProcessAffinityMask / GetSystemInfo are changed, and only on
-// such PCs: it sees at most the first 16 CPUs (its hardware score only; the game's threads are untouched).
+// such PCs (harden1: any with more than 16): it sees at most the first 16 CPUs (its hardware score only; the game's threads are untouched).
 // [bd] CpuCountFix=0 turns it off.
 #include <windows.h>
 
@@ -65,8 +65,15 @@ void CpuFixStart() {
     if (!GetPrivateProfileIntW(L"bd", L"CpuCountFix", 1, ini)) return;
     DWORD_PTR proc = 0, sys = 0;
     GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys);
-    if (!(sys & 0x80000000u)) return;  // fewer than 32 CPUs: the game's check is fine as it is
-    Log("cpufix: %d or more logical processors (mask %08lx): working round the game's start-up crash", 32, (unsigned long)sys);
+    // harden1 (bd174): from 17 CPUs, not only 32. Far Cry 2 and Far Cry 3 players report start-up crashes and hangs
+    // on PCs with more than 16 logical processors that go away with the affinity set to 16 (start /affinity FFFF);
+    // GitHub #10 (i9-13900K, crash at start, no cpufix line) had fewer than 32 visible. Only systemdetection.dll's
+    // view changes (its hardware score), so the cap costs nothing on PCs that were fine.
+    int cpus = 0;
+    for (DWORD_PTR m = sys; m; m &= m - 1) ++cpus;
+    if (cpus <= 16) return;  // 16 or fewer: the game's check is fine as it is
+    Log("cpufix: %d logical processors (mask %08lx): the game's hardware check sees 16, working round its start-up crash",
+        cpus, (unsigned long)sys);
     if (HMODULE sd = GetModuleHandleW(L"systemdetection.dll")) {
         Patch(sd);
         return;

@@ -11,7 +11,14 @@
 
 #include "fc3vr.h"
 
+// The build's name comes from the Makefile (make NAME=...).
+#ifndef FC3VR_BUILD
+#define FC3VR_BUILD "dev"
+#endif
+
 static wchar_t g_logPath[MAX_PATH];
+static wchar_t g_logWas[MAX_PATH];  // harden1: the game folder's log path, when the log had to move
+static bool g_logMoved;
 static char g_exeName[MAX_PATH];
 
 bool g_verboseLog;
@@ -482,7 +489,8 @@ static LONG CALLBACK CrashLogger(EXCEPTION_POINTERS *ep) {
                                                   !_wcsicmp(b, L"KERNEL32.dll") || !_wcsicmp(b, L"KERNELBASE.dll")))
             return EXCEPTION_CONTINUE_SEARCH;
     }
-    if (InterlockedIncrement(&g_crashLogs) > 20) return EXCEPTION_CONTINUE_SEARCH;
+    LONG nth = InterlockedIncrement(&g_crashLogs);
+    if (nth > 20) return EXCEPTION_CONTINUE_SEARCH;
     t_inCrashLog = 1;
     void *addr = ep->ExceptionRecord->ExceptionAddress;
     HMODULE m = nullptr;
@@ -491,8 +499,9 @@ static LONG CALLBACK CrashLogger(EXCEPTION_POINTERS *ep) {
                            (LPCWSTR)addr, &m))
         GetModuleFileNameW(m, name, MAX_PATH);
     const wchar_t *base = wcsrchr(name, L'\\');
-    Log("exception 0x%08lx at %p (%ls+0x%lx) thread %lu", (unsigned long)code, addr, base ? base + 1 : name,
-        (unsigned long)((BYTE *)addr - (BYTE *)m), GetCurrentThreadId());
+    const char *tname = GuardThreadName(GetCurrentThreadId());  // harden1: the mod's own threads have names
+    Log("exception 0x%08lx at %p (%ls+0x%lx) thread %lu%s%s", (unsigned long)code, addr, base ? base + 1 : name,
+        (unsigned long)((BYTE *)addr - (BYTE *)m), GetCurrentThreadId(), tname ? ", the mod's " : "", tname ? tname : "");
     if (g_gameDev) {
         MEMORYSTATUSEX ms = {sizeof ms};
         GlobalMemoryStatusEx(&ms);
@@ -504,7 +513,8 @@ static LONG CALLBACK CrashLogger(EXCEPTION_POINTERS *ep) {
     // of 30 Oct), or in the graphics driver / D3D (hud1 crash): say who called,
     // from the return addresses on the stack.
     bool gfx = base && (!_wcsicmp(base + 1, L"nvwgf2um.dll") || !_wcsicmp(base + 1, L"d3d11.dll"));
-    if (!m || gfx) {
+    // harden1 (GitHub #10 had one line for a crash inside ntdll): the first three get the full picture wherever they are
+    if (!m || gfx || nth <= 3) {
         CONTEXT *c = ep->ContextRecord;
         Log("  eax %08lx ebx %08lx ecx %08lx edx %08lx esi %08lx edi %08lx ebp %08lx esp %08lx", c->Eax, c->Ebx,
             c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp, c->Esp);
@@ -591,7 +601,8 @@ static BOOL CALLBACK FindGameWindow(HWND w, LPARAM out) {
     return TRUE;
 }
 
-static DWORD WINAPI MainThread(LPVOID) {
+static DWORD WINAPI MainThread(LPVOID self) {
+    GuardNameThread("mod start-up");
     GfxStartup();  // menu's next-launch graphics settings into GamerProfile.xml, before the game reads it
     QueryPerformanceFrequency(&g_freq);
     QueryPerformanceCounter(&g_lastStamp);
@@ -609,14 +620,18 @@ static DWORD WINAPI MainThread(LPVOID) {
         return 0;
     }
     Log("game window %p up and d3d11.dll loaded; waiting 3 s", (void *)gameWnd);
+    GuardStage("game window");
+    GuardScanBin((HMODULE)self, FC3VR_BUILD);  // harden1: other copies of the mod, other mods' DLLs
     Sleep(3000);
+    GuardLogOverlays();  // harden1: overlays and capture tools that hook Direct3D too
 
     // Pin both so they can never unload while our hook points into them.
     HMODULE pinned;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"d3d11.dll", &pinned);
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"dxgi.dll", &pinned);
     LogModule(L"FC3_d3d11.dll");
-    if (g_bloodDragon) BdBuild();  // ubi1: logs which engine build (Steam / Ubisoft Connect) the addresses are for
+    if (g_bloodDragon && BdBuild() == kBdBuildUnknown)  // ubi1: logs which engine build (Steam / Ubisoft Connect) the addresses are for
+        Notice("This version of Blood Dragon's engine (FC3_d3d11.dll) isn't one the mod knows: VR may work, but game features stay off. Steam update or file check?");
     LogModule(L"dxgi.dll");
     LogModule(L"upc_r1_loader.dll");
     LogModule(L"uplay_r1_loader.dll");  // bd1: Blood Dragon's older Ubisoft loader
@@ -648,6 +663,29 @@ void Fc3vrStart(HMODULE self) {
         }
     }
 
+    {
+        // harden1: a game folder that can't be written (Program Files with tight permissions, Windows' Controlled
+        // Folder Access, antivirus): the log goes to %LOCALAPPDATA%\BloodDragonVR instead, and says so.
+        HANDLE f = CreateFileW(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE) {
+            CloseHandle(f);
+        } else {
+            wchar_t alt[MAX_PATH];
+            DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", alt, MAX_PATH);
+            if (n && n < MAX_PATH - 40) {
+                wcscat(alt, L"\\BloodDragonVR");
+                CreateDirectoryW(alt, nullptr);
+                wcscat(alt, L"\\fc3vr.log");
+                wchar_t was[MAX_PATH];
+                wcscpy(was, g_logPath);
+                wcscpy(g_logPath, alt);
+                g_logMoved = true;
+                wcscpy(g_logWas, was);
+            }
+        }
+    }
+
     char exe[MAX_PATH];
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     const char *base = strrchr(exe, '\\');
@@ -660,11 +698,11 @@ void Fc3vrStart(HMODULE self) {
     g_bloodDragon = _strnicmp(g_exeName, "fc3_blooddragon", 15) == 0;  // bd1
     bool isGame = g_bloodDragon || _strnicmp(g_exeName, "farcry3", 7) == 0;
     // The build's name comes from the Makefile (make NAME=...), not from an edit here.
-#ifndef FC3VR_BUILD
-#define FC3VR_BUILD "dev"
-#endif
     Log("fc3vr phase6 " FC3VR_BUILD " loaded as %ls into %s (LAA=%d)%s", selfBase ? selfBase + 1 : selfName, g_exeName,
         IsLargeAddressAware(), isGame ? "" : " - not the game, staying idle");
+    if (g_logMoved && isGame)
+        Log("log: the game folder can't be written (%ls), so the log is here; settings changes may not save either", g_logWas);
+    if (isGame) GuardStart(g_logPath, FC3VR_BUILD);  // harden1: last run's stage, steps that crashed
     if (g_bloodDragon) Log("game: Far Cry 3 Blood Dragon (engine hooks: %s, stage %d; only the hooks whose Blood Dragon addresses are known)", BdEngineOn() ? "on" : "off", BdStage());
     if (!isGame) return;
     {
@@ -683,7 +721,7 @@ void Fc3vrStart(HMODULE self) {
     PrewarmStart();
     InputStart();
     SlowSndStart();  // slowsnd1: XAudio2 hooked before the game makes its sound engine
-    CloseHandle(CreateThread(nullptr, 0, MainThread, nullptr, 0, nullptr));
+    CloseHandle(CreateThread(nullptr, 0, MainThread, self, 0, nullptr));
 }
 
 // bd9: see fc3vr.h.

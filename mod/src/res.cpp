@@ -60,6 +60,7 @@ static void ReadIni() {
 
 // autores1: the headset's recommended size, before the game asks its window's size.
 static DWORD WINAPI AutoSize(LPVOID) {
+    GuardNameThread("early headset size query (autores1)");
     wchar_t path[MAX_PATH], buf[32];
     IniPath(path);
     GetPrivateProfileStringW(L"render", L"AutoScale", L"1.0", buf, 32, path);
@@ -67,9 +68,26 @@ static DWORD WINAPI AutoSize(LPVOID) {
     if (scale < 0.5f || scale > 2.0f) scale = 1.0f;
     UINT rw = 0, rh = 0;
     DWORD t0 = GetTickCount();
-    if (XrEarlyRecommendedSize(&rw, &rh)) {
+    // harden1 (bd174, GitHub #10: a crash inside Windows 6 ms after this query, while the game was still loading):
+    // the query is a start step that remembers a crash (guard.cpp). If the game ever dies during it, later starts
+    // skip it and use the size the headset gave in the last good run (kept in bin\fc3vr-state.ini per runtime).
+    wchar_t rt[MAX_PATH];
+    bool haveRt = XrActiveRuntime(rt, MAX_PATH);
+    bool ok = false;
+    const char *how = "from the headset";
+    if (GuardStepBegin("EarlySize")) {
+        ok = XrEarlyRecommendedSize(&rw, &rh);
+        GuardStepEnd("EarlySize");
+        if (ok && haveRt) GuardSetHeadsetSize(rt, rw, rh);
+    } else if (haveRt && GuardHeadsetSize(rt, &rw, &rh)) {
+        ok = true, how = "remembered from the last good run (the early headset query crashed the game before, so it's skipped)";
+    } else {
+        Log("res: the early headset query crashed the game before, so it's skipped; this run uses %ux%u and the headset's "
+            "own size is remembered for the next start", g_width, g_height);
+    }
+    if (ok) {
         g_width = (UINT)(rw * scale + 8) / 16 * 16, g_height = (UINT)(rh * scale + 8) / 16 * 16;
-        Log("res: render size %ux%u from the headset (recommended %ux%u x %.2f, %lu ms)", g_width, g_height, rw, rh,
+        Log("res: render size %ux%u %s (recommended %ux%u x %.2f, %lu ms)", g_width, g_height, how, rw, rh,
             scale, GetTickCount() - t0);
     } else
         Log("res: headset's recommended size not available at start; using %ux%u", g_width, g_height);
@@ -136,6 +154,7 @@ bool PatchImport(HMODULE mod, const char *dll, const char *name, void *hook, voi
 }
 
 static DWORD WINAPI WaitForGame(LPVOID) {
+    GuardNameThread("window size hook (res)");
     HMODULE fc3 = nullptr;
     for (int i = 0; i < 180000 && !(fc3 = GetModuleHandleW(L"FC3_d3d11.dll")); ++i) Sleep(1);
     if (!fc3) return 0;
@@ -159,6 +178,7 @@ static HOOKABLE HRESULT STDMETHODCALLTYPE HookCreateSwapChain(IDXGIFactory *f, I
 }
 
 static DWORD WINAPI WaitForDxgi(LPVOID) {
+    GuardNameThread("swapchain hook (res)");
     // Hook before the game makes its swapchain: as soon as dxgi.dll is in.
     HMODULE dxgi = nullptr;
     for (int i = 0; i < 180000 && !(dxgi = GetModuleHandleW(L"dxgi.dll")); ++i) Sleep(1);
