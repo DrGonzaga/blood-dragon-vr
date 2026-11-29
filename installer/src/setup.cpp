@@ -452,7 +452,7 @@ static bool shortcutIsFor(const wstring& lnk, const wstring& g) {
     for (wchar_t c : want) a += (char)c, w += (char)c, w += '\0';
     return low.find(a) != std::string::npos || low.find(w) != std::string::npos;
 }
-static bool makeShortcut(const wstring& lnk, const wstring& target, const wstring& workDir, wstring* err) {
+static bool makeShortcut(const wstring& lnk, const wstring& target, const wstring& workDir, const wstring& args, wstring* err) {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     bool inited = SUCCEEDED(hr);
     IShellLinkW* sl = nullptr;
@@ -461,6 +461,7 @@ static bool makeShortcut(const wstring& lnk, const wstring& target, const wstrin
     if (SUCCEEDED(hr)) {
         sl->SetPath(target.c_str());
         sl->SetWorkingDirectory(workDir.c_str());
+        if (!args.empty()) sl->SetArguments(args.c_str());
         sl->SetDescription(L"Far Cry 3 Blood Dragon in VR");
         sl->SetIconLocation(target.c_str(), 0);
         IPersistFile* pf = nullptr;
@@ -564,6 +565,7 @@ struct Step {
 struct InstallOptions {
     bool laa = true, steamLock = true, shortcut = true, keepIni = true;
     bool dinput8 = false;  // loader1: install as dinput8.dll instead of version.dll
+    bool offline = true;   // offline1 (bd175): the shortcut starts the game with -offline (the engine's own switch)
 };
 struct UninstallOptions {
     bool keepIni = true, undoLaa = true, unlock = true, removeShortcut = true;
@@ -850,7 +852,13 @@ static wstring doInstall(const wstring& g, const InstallOptions& o, const Step& 
     ui.begin(L"Desktop shortcut");
     if (o.shortcut) {
         wstring lnk = desktopShortcut(g);
-        if (!lnk.empty() && makeShortcut(lnk, gameExe(g), bin, &err)) { stateSet(g, L"Shortcut", lnk); ui.end(true, L""); }
+        // offline1: "-offline" is the engine's own start switch (FC3_d3d11.dll looks for it in the command line and sets
+        // its offline flag), so the game doesn't try Ubisoft's closed online services at start.
+        if (!lnk.empty() && makeShortcut(lnk, gameExe(g), bin, o.offline ? L"-offline" : L"", &err)) {
+            stateSet(g, L"Shortcut", lnk);
+            stateSet(g, L"Offline", o.offline ? L"1" : L"0");
+            ui.end(true, o.offline ? L"offline" : L"");
+        }
         else ui.end(false, L"skipped");  // not fatal
     } else {
         ui.end(true, L"skipped");
@@ -1777,6 +1785,7 @@ static void installFlow() {
     const wstring di8 = binDir(g_game) + L"\\dinput8.dll";
     const bool foreignDi8 = fileExists(di8) && !isOurDll(di8);
     o.dinput8 = compat || !foreignDi8;
+    o.offline = stateGet(g_game, L"Offline") != L"0";  // offline1: an update keeps an earlier "untick"
     bool hasIni = fileExists(binDir(g_game) + L"\\fc3vr.ini") || fileExists(binDir(g_game) + L"\\" + kPromptsName);
     bool reinstall = fileExists(stateFile(g_game));
     vector<Check> c = {
@@ -1784,6 +1793,9 @@ static void installFlow() {
          L"Lets the game use 4 GB of memory instead of 2 GB, which VR needs. Setup can undo it.", &o.laa},
         {L"Desktop shortcut that starts the game in VR",
          L"Starts the game's own program directly, skipping the Steam and Ubisoft launch screens.", &o.shortcut},
+        {L"Shortcut starts the game offline (recommended)",
+         L"Adds the game's own -offline switch, so it doesn't try Ubisoft's closed online services. Untick if your "
+         L"saves don't show up.", &o.offline},
     };
     // ubi1: the Steam update lock only for a Steam copy (a Ubisoft Connect copy has no Steam update file)
     if (!steamManifest(g_game).empty())
@@ -1916,6 +1928,7 @@ static int scripted(bool install, const wstring& dir, const vector<wstring>& fla
         o.laa = !has(L"/nolaa");
         o.steamLock = !has(L"/nolock");
         o.shortcut = !has(L"/noshortcut");
+        o.offline = !has(L"/online");
         o.keepIni = !has(L"/resetini");
         const wstring di8 = binDir(g) + L"\\dinput8.dll";
         o.dinput8 = has(L"/dinput8") || (!has(L"/version") && (compatFixFound(g) || !(fileExists(di8) && !isOurDll(di8))));

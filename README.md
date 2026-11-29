@@ -159,12 +159,33 @@ the original exe if you 4 GB-patched it.
 
 ## Troubleshooting
 
+### Won't start, stays flat or crashes at start-up
+
+Go through these in order and stop at the first one that fixes it.
+1. Read the red note. When VR can't start, the mod puts a red note on your desktop saying why (no headset found, wrong OpenXR runtime, another copy of the mod...). Do what it says. With no headset found, the mod keeps trying, so just connect the headset.
+2. Check the headset side. Virtual Desktop connected, with its OpenXR runtime set to VDXR. Setup's main menu shows your OpenXR runtime: it must not say 64-BIT ONLY (Pimax and some others: set SteamVR as the OpenXR runtime instead).
+3. Is there a log? Look for `bin\fc3vr.log` (or `%localappdata%\BloodDragonVR\fc3vr.log` if the game folder can't be written). No log at all means the mod never loaded: usually antivirus. Open Windows Security, Virus & threat protection, Protection history. If Blood Dragon VR is there, choose Actions, Allow (or Restore). Then run Setup again and choose Install (it uses dinput8.dll).
+4. Turn off overlays and recorders: RivaTuner / MSI Afterburner, Discord, the Steam, Ubisoft Connect and NVIDIA overlays, OBS game capture, ReShade. They hook the same graphics as the mod.
+5. NVIDIA cards: Threaded optimization Off for `fc3_blooddragon_d3d11.exe` (Setup tips, NVIDIA CONTROL PANEL).
+6. Does the game start without the mod? Open `bin\fc3vr.ini` and under `[bd]` set `Engine=0` (flat picture, VR hooks off). If it still crashes, the cause is the game or the PC, not the mod: check overlays again, and in Steam or Ubisoft Connect verify the game files, then run Setup again. Set `Engine=1` afterwards.
+7. Steam copy stuck at the Ubisoft splash screen or "Game installation not found": run Setup and choose Repair Steam registration.
+8. Still stuck? Tell us. Run Setup and choose Make a problem report: it puts one text file on your desktop with your PC, headset runtime and the end of the log. Open [New issue](https://github.com/DrGonzaga/blood-dragon-vr/issues/new/choose), pick the bug report, and drag that file (and `bin\fc3vr.log`, zipped if it is big) into the form. A GitHub account is free.
+
+### Playing offline (Ubisoft Connect)
+
+The game's online services are closed, but Ubisoft Connect can still get in the way (sign-in windows, its overlay, waiting for the internet). First sign in to Ubisoft Connect once while online and tick "Remember me". Every offline method needs that one sign-in.
+* Nothing to do for the game itself: the mod answers the game's own internet calls with "no internet", and the desktop shortcut starts the game with its own `-offline` switch (an option when you install).
+* Easiest: in Ubisoft Connect, open the menu (three lines, top left) and choose Go Offline. It restarts offline. Steam copies: you can also set Steam to Offline Mode. To undo, choose Go Online in the same menu.
+* Advanced, settings file: close Ubisoft Connect completely (also from the system tray). Press Win+R, type `%localappdata%\Ubisoft Game Launcher` and press Enter. Open `settings.yml` in Notepad, change `offline: false` to `offline: true` and save. Optional: right-click the file, Properties, tick Read-only, so Connect can't change it back. To undo, untick Read-only and set it back to false. Connect updates can ignore this.
+* Advanced, firewall: open "Windows Defender Firewall with Advanced Security", then Outbound Rules, New Rule, Program. Pick `UbisoftConnect.exe` in the Ubisoft Game Launcher folder (usually `C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher`), then Block the connection, all profiles, and give it a name. Do the same for `upc.exe`. Connect then always starts offline. To undo, delete the two rules. This blocks Connect for all your Ubisoft games.
+* While offline, cloud saves don't sync (your saves stay on your PC) and Ubisoft's store and challenges are off.
+
+### Other problems
+
 - **Settings:** `bin\fc3vr.ini`. **Log:** `bin\fc3vr.log`. Please attach the log to bug reports.
 - **Reporting a bug or giving feedback:** check the [Known issues](https://github.com/DrGonzaga/blood-dragon-vr/issues?q=is%3Aissue+label%3Aknown-issue)
   first, then use [New issue](https://github.com/DrGonzaga/blood-dragon-vr/issues/new/choose). The bug form asks for your headset,
   runtime and log, which saves a lot of back and forth.
-- **Game won't start or crashes at once:** in `fc3vr.ini`, under `[bd]`, set `Engine=0`. That turns
-  the VR hooks off (flat picture in the headset) and shows whether the mod is the cause.
 - **Settings in a mess:** run Setup, Install, and untick **Keep my current settings** (your old file
   is backed up), or copy `installer/src/default-fc3vr.ini` over it.
 - **Steam updated the game, or you verified the files:** run Setup again and choose Install.
