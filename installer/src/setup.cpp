@@ -955,6 +955,7 @@ static wstring doUninstall(const wstring& g, const UninstallOptions& o, const St
     }
     DeleteFileW((bin + L"\\fc3vr.log").c_str());
     DeleteFileW((bin + L"\\fc3vr.old.log").c_str());
+    DeleteFileW((bin + L"\\fc3vr-state.ini").c_str());  // harden1: the mod's run notes
     DeleteFileW((bin + L"\\fc3vr_bowstring.bin").c_str());  // the mod's learnt bow string, made again on first use
 
     ui.begin(L"Removing the menu font and controls pictures");
