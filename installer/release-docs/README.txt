@@ -30,8 +30,8 @@ Copy everything in the "Manual install\bin" folder into the game's bin folder
 
 UNINSTALL
 Run Setup and choose Uninstall, or use Windows Settings > Apps > Blood Dragon VR.
-By hand: delete bin\version.dll (or bin\dinput8.dll if Setup used that name), bin\fc3vr.ini,
-bin\fc3vr.log, bin\bdvr-prompts.txt, bin\openxr_loader.dll and the bin\bdvr-pictures folder.
+By hand: delete bin\dinput8.dll (or bin\version.dll from versions before 0.74), bin\fc3vr.ini,
+bin\fc3vr.log, bin\fc3vr-state.ini, bin\bdvr-prompts.txt, bin\openxr_loader.dll and the bin\bdvr-pictures folder.
 
 IN THE GAME
 * Click both thumbsticks together to open the VR menu. Its Controls page shows every button.

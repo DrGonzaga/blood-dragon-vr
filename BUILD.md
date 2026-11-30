@@ -12,24 +12,24 @@ exactly this way.
 ## 2. The mod (version.dll)
 
     cd mod
-    make NAME=bd173-walkhands4-lang1 -j8 CXX=i686-w64-mingw32-g++-posix
+    make NAME=bd175-check1 -j8 CXX=i686-w64-mingw32-g++-posix
 
-Output: `mod/build/fc3vr.dll`. Rename it to `version.dll` and put it in the game's `bin` folder.
+Output: `mod/build/fc3vr.dll`. Rename it to `dinput8.dll` (or `version.dll`) and put it in the game's `bin` folder.
 `NAME` is only the build name written to the log's first line.
 
 Checking against the released file: building this source gives a DLL that is byte-for-byte the same
-as the released `version.dll` (v0.73 BETA, build bd173, 4,184,064 bytes) except the link timestamp in
+as the released `dinput8.dll` (v0.74 BETA, build bd175, 4,208,640 bytes) except the link timestamp in
 the PE headers (the COFF TimeDateStamp, the optional-header CheckSum field and the export directory's
 TimeDateStamp), which change on every link.
 
 ## 3. The installer (BloodDragonVR-Setup.exe)
 
     cd installer
-    sh build.sh v0.73-BETA ../mod/build/fc3vr.dll src/default-fc3vr.ini pictures "v0.73 BETA (bd173)"
-    sh make_release.sh v0.73-BETA bd173
+    sh build.sh v0.74-BETA ../mod/build/fc3vr.dll src/default-fc3vr.ini pictures "v0.74 BETA (bd175)"
+    sh make_release.sh v0.74-BETA bd175
 
-Output: `installer/out/BloodDragonVR-Setup-v0.73-BETA.exe` and the release zip
-`installer/release/BloodDragonVR-v0.73-BETA.zip`.
+Output: `installer/out/BloodDragonVR-Setup-v0.74-BETA.exe` and the release zip
+`installer/release/BloodDragonVR-v0.74-BETA.zip`.
 
 `build.sh` embeds the DLL, the default settings (`src/default-fc3vr.ini` with
 `src/shipped-overrides.txt` applied by `make_ini.py`), every file in `pictures/` and a PDF made from

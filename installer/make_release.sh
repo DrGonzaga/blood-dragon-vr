@@ -16,7 +16,9 @@ cp "$EXE" "$STAGE/"
 cp build/payload/controls.pdf "$STAGE/Blood Dragon VR controls.pdf"
 sed "s/<version>/$(echo $BUILD | tr - ' ')/g; s/Setup-$(echo $BUILD | tr - ' ').exe/Setup-$BUILD.exe/; s/<bd>/$BD/g" release-docs/README.txt | sed 's/$/\r/' > "$STAGE/README.txt"
 sed 's/$/\r/' release-docs/THIRD-PARTY-NOTICES.txt > "$STAGE/THIRD-PARTY-NOTICES.txt"
-cp build/payload/version.dll build/payload/fc3vr.ini build/payload/bdvr-prompts.txt build/payload/openxr_loader.dll "$STAGE/Manual install/bin/"
+# harden1 (v0.74): the manual copy is dinput8.dll too, like Setup's default (always loaded, also with the CPU fix)
+cp build/payload/version.dll "$STAGE/Manual install/bin/dinput8.dll"
+cp build/payload/fc3vr.ini build/payload/bdvr-prompts.txt build/payload/openxr_loader.dll "$STAGE/Manual install/bin/"
 j=0  # lang1: the other languages' prompt files
 while IFS= read -r n; do
     [ -n "$n" ] && cp "build/payload/lang$j" "$STAGE/Manual install/bin/$n"
