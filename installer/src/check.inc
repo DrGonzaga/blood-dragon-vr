@@ -11,7 +11,7 @@ enum CheckState { kOk, kFix, kWarn, kInfo, kUnknown };
 struct CheckItem {
     CheckState st;
     wstring title, advice;
-    int fix = 0;  // 1 = NVIDIA threaded optimization, 2 = game settings file, 3 = run Install
+    int fix = 0;  // 1 = NVIDIA threaded optimization, 2 = game settings file, 3 = run Install, 4 = bin writable, 5 = Controlled folder access
 };
 
 // ---- NVIDIA driver settings (NVAPI DRS), loaded at run time: no NVIDIA SDK needed, nothing happens on AMD/Intel ----
@@ -186,6 +186,179 @@ static bool processRunning(const wchar_t* exe) {
     CloseHandle(s);
     return hit;
 }
+
+// check2: run a command hidden and keep what it prints (PowerShell for Windows Security's own answers). "" on failure.
+static std::string runCapture(wstring cmd, DWORD timeoutMs) {
+    SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return {};
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si = {sizeof si};
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi;
+    std::string out;
+    if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(wr);
+        wr = nullptr;
+        DWORD start = GetTickCount();
+        for (;;) {
+            DWORD avail = 0;
+            if (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail) {
+                char b[4096];
+                DWORD got = 0;
+                if (ReadFile(rd, b, sizeof b, &got, nullptr) && got) out.append(b, got);
+                continue;
+            }
+            if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) {
+                DWORD got = 0;
+                char b[4096];
+                while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail && ReadFile(rd, b, sizeof b, &got, nullptr) && got) out.append(b, got);
+                break;
+            }
+            if (GetTickCount() - start > timeoutMs) { TerminateProcess(pi.hProcess, 1); out.clear(); break; }
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    if (wr) CloseHandle(wr);
+    CloseHandle(rd);
+    return out;
+}
+// 64-bit PowerShell from 32-bit Setup (Sysnative), so Windows Security's cmdlets answer.
+static std::string powershell(const wstring& script, DWORD timeoutMs = 20000) {
+    wchar_t win[MAX_PATH];
+    GetWindowsDirectoryW(win, MAX_PATH);
+    wstring ps = wstring(win) + L"\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe";
+    if (!fileExists(ps)) ps = wstring(win) + L"\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    return runCapture(L"\"" + ps + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + script + L"\"", timeoutMs);
+}
+static vector<std::string> outLines(const std::string& s) {
+    vector<std::string> v;
+    size_t p = 0;
+    while (p < s.size()) {
+        size_t e = s.find('\n', p);
+        if (e == std::string::npos) e = s.size();
+        std::string l = s.substr(p, e - p);
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        if (!l.empty()) v.push_back(l);
+        p = e + 1;
+    }
+    return v;
+}
+static wstring widen(const std::string& s) { return utf8(s); }
+static bool startsWithI(const wstring& a, const wstring& b) { return !b.empty() && lower(a).compare(0, b.size(), lower(b)) == 0; }
+// Windows Security's "Controlled folder access" (ransomware protection): 1 = on, 2 = audit only, 0 = off.
+static DWORD controlledFolderAccess() {
+    DWORD v = 0, n = sizeof v;
+    const wchar_t* k = L"SOFTWARE\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\Controlled Folder Access";
+    const wchar_t* pk = L"SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\Controlled Folder Access";
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, pk, L"EnableControlledFolderAccess", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &v, &n) == ERROR_SUCCESS) return v;
+    n = sizeof v;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, k, L"EnableControlledFolderAccess", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &v, &n) == ERROR_SUCCESS) return v;
+    return 0;
+}
+static bool cfaAllows(const wstring& exe) {
+    HKEY h;
+    const wchar_t* k = L"SOFTWARE\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\Controlled Folder Access\\AllowedApplications";
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, k, 0, KEY_READ | KEY_WOW64_64KEY, &h) != ERROR_SUCCESS) return false;
+    bool hit = false;
+    for (DWORD i = 0; i < 512 && !hit; ++i) {
+        wchar_t n[MAX_PATH * 2];
+        DWORD nl = MAX_PATH * 2;
+        if (RegEnumValueW(h, i, n, &nl, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        hit = lower(n) == lower(exe);
+    }
+    RegCloseKey(h);
+    return hit;
+}
+// Steam's per-game "Enable the Steam Overlay while in-game" (localconfig.vdf, apps > 233270 > OverlayAppEnable).
+// 0 = off, 1 = on, -1 = not set for this game (Steam's general setting applies), -2 = no Steam config found.
+static int steamOverlayForGame() {
+    wstring steam = slashes(regString(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", 0));
+    if (steam.empty()) return -2;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((steam + L"\\userdata\\*").c_str(), &fd);
+    if (f == INVALID_HANDLE_VALUE) return -2;
+    wstring best;
+    FILETIME bt = {};
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+        wstring p = steam + L"\\userdata\\" + fd.cFileName + L"\\config\\localconfig.vdf";
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a) && (best.empty() || CompareFileTime(&a.ftLastWriteTime, &bt) > 0)) best = p, bt = a.ftLastWriteTime;
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+    std::string v;
+    if (best.empty() || !readFile(best, v)) return -2;
+    // the game's block: "233270" { ... } inside "apps"
+    size_t apps = v.find("\"apps\"");
+    while (apps != std::string::npos) {
+        size_t a = v.find("\"233270\"", apps);
+        if (a == std::string::npos) break;
+        size_t open = v.find('{', a);
+        if (open == std::string::npos) break;
+        int depth = 0;
+        size_t i = open;
+        for (; i < v.size(); ++i) { if (v[i] == '{') ++depth; else if (v[i] == '}' && --depth == 0) break; }
+        std::string blk = v.substr(open, i - open);
+        size_t o = blk.find("\"OverlayAppEnable\"");
+        if (o != std::string::npos) {
+            size_t q = blk.find('"', o + 18);
+            if (q != std::string::npos && q + 1 < blk.size()) return blk[q + 1] == '0' ? 0 : 1;
+        }
+        apps = v.find("\"apps\"", apps + 6);
+        if (apps != std::string::npos && apps < a) break;
+    }
+    return -1;
+}
+
+
+// check2: could the player's normal (not admin) Windows account write here? Setup itself runs as admin, so this asks
+// Windows with the account's limited UAC token (or the admin token with the Administrators group taken out).
+static bool normalUserCanWrite(const wstring& path, bool dir) {
+    HANDLE tok = nullptr, limited = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &tok)) return true;
+    TOKEN_LINKED_TOKEN lt = {};
+    DWORD n = 0;
+    TOKEN_ELEVATION_TYPE et = TokenElevationTypeDefault;
+    GetTokenInformation(tok, TokenElevationType, &et, sizeof et, &n);
+    if (et == TokenElevationTypeFull && GetTokenInformation(tok, TokenLinkedToken, &lt, sizeof lt, &n)) limited = lt.LinkedToken;
+    if (!limited) {
+        BYTE sid[SECURITY_MAX_SID_SIZE];
+        DWORD sl = sizeof sid;
+        HANDLE r = nullptr;
+        if (CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sid, &sl)) {
+            SID_AND_ATTRIBUTES dis = {sid, 0};
+            if (CreateRestrictedToken(tok, DISABLE_MAX_PRIVILEGE, 1, &dis, 0, nullptr, 0, nullptr, &r)) {
+                DuplicateToken(r, SecurityIdentification, &limited);
+                CloseHandle(r);
+            }
+        }
+    }
+    CloseHandle(tok);
+    if (!limited) return true;
+    DWORD need = 0;
+    const SECURITY_INFORMATION si = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    GetFileSecurityW(path.c_str(), si, nullptr, 0, &need);
+    vector<BYTE> sd(need ? need : 1);
+    bool ok = true;
+    if (need && GetFileSecurityW(path.c_str(), si, sd.data(), need, &need)) {
+        GENERIC_MAPPING gm = {FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS};
+        DWORD want = dir ? FILE_ADD_FILE : FILE_WRITE_DATA, granted = 0;
+        BOOL status = FALSE;
+        PRIVILEGE_SET ps;
+        DWORD psl = sizeof ps;
+        MapGenericMask(&want, &gm);
+        if (AccessCheck(sd.data(), limited, want, &gm, &ps, &psl, &granted, &status)) ok = status != FALSE;
+    }
+    CloseHandle(limited);
+    return ok;
+}
+
 static bool gpuIsNvidia() {
     DISPLAY_DEVICEW dd = {sizeof dd};
     for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i, dd.cb = sizeof dd)
@@ -351,6 +524,88 @@ static vector<CheckItem> checkPc(const wstring& g) {
             else add(kInfo, L"Ubisoft Connect: online", L"Fine. If its sign-in or pop-ups get in the way, see Setup tips: PLAYING OFFLINE.");
         }
     }
+    // ---- where the game is (check2)
+    {
+        wchar_t pf[MAX_PATH] = L"", pf86[MAX_PATH] = L"";
+        GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
+        GetEnvironmentVariableW(L"ProgramFiles(x86)", pf86, MAX_PATH);
+        wstring full = fullPath(g) + L"\\";
+        bool underPf = (pf[0] && startsWithI(full, wstring(pf) + L"\\")) || (pf86[0] && startsWithI(full, wstring(pf86) + L"\\"));
+        wchar_t la[MAX_PATH];
+        bool movedLog = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) && fileExists(wstring(la) + L"\\BloodDragonVR\\fc3vr.log") &&
+                        !fileExists(bin + L"\\fc3vr.log");
+        // Can the player's normal (not admin) account write in bin, and to the mod's settings file?
+        bool usersWrite = normalUserCanWrite(bin, true) && (!fileExists(bin + L"\\fc3vr.ini") || normalUserCanWrite(bin + L"\\fc3vr.ini", false));
+        if ((underPf || movedLog) && !usersWrite)
+            add(kFix, underPf ? L"Game folder is under Program Files" : L"The game couldn't write its bin folder last time",
+                L"Windows stops the game saving the mod's settings and log there (VR menu changes are lost). Setup can let your "
+                L"Windows user change files in the game's bin folder only.", 4);
+        else if (underPf) add(kOk, L"Game folder: under Program Files, bin folder writable");
+        else add(kOk, L"Game folder: " + shorten(g, 50));
+        if (lower(g).find(L"\\onedrive") != wstring::npos)
+            add(kWarn, L"Game folder is inside OneDrive", L"OneDrive syncing can lock or remove game files. Move the game (or its Steam library) out of OneDrive.");
+        for (wchar_t ch : g)
+            if (ch > 127) { add(kInfo, L"Game folder has non-English letters in its path", L"Untested. If the mod doesn't load, try a library folder with plain letters."); break; }
+    }
+    // ---- antivirus (check2)
+    {
+        std::string av = powershell(L"Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | ForEach-Object { 'BDVR|' + $_.displayName }", 15000);
+        vector<std::string> names;
+        for (auto& l : outLines(av)) if (l.compare(0, 5, "BDVR|") == 0 && l.size() > 5) names.push_back(l.substr(5));
+        wstring list;
+        bool other = false;
+        for (auto& n : names) {
+            list += (list.empty() ? L"" : L", ") + widen(n);
+            if (lower(widen(n)).find(L"defender") == wstring::npos) other = true;
+        }
+        if (!list.empty()) add(other ? kWarn : kInfo, L"Antivirus: " + list,
+                                other ? L"If the mod goes missing or the game won't start, allow the game's bin folder in this antivirus (it flags "
+                                        L"unsigned DLLs that load into games)."
+                                      : L"Windows Security is fine with the mod as a rule. If it ever removes it, Setup says so below.");
+        // What Windows Security removed from the game or Setup (its own history)
+        std::string hist = powershell(L"Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { ($_.Resources -join ' ') -match 'Blood Dragon|BloodDragonVR|fc3vr' } | "
+                                      L"ForEach-Object { 'BDVR|' + $_.InitialDetectionTime.ToString('d MMM yyyy') + ': ' + (($_.Resources | Select-Object -First 1) -replace '^file:_','') }", 20000);
+        vector<std::string> hits;
+        for (auto& l : outLines(hist)) if (l.compare(0, 5, "BDVR|") == 0) hits.push_back(l.substr(5));
+        for (size_t i = 0; i < hits.size() && i < 4; ++i)
+                add(kFix, L"Windows Security took a file: " + widen(hits[i]),
+                    L"Windows Security > Virus & threat protection > Protection history: open it, Actions > Allow (or Restore). Then run Install.");
+        DWORD cfa = controlledFolderAccess();
+        if (cfa == 1 && !cfaAllows(gameExe(g)))
+            add(kFix, L"Controlled folder access is on, the game isn't allowed",
+                L"Windows Security blocks the game writing to Documents (its settings and saves). Setup can allow the game's exe only.", 5);
+        else if (cfa == 1) add(kOk, L"Controlled folder access: the game is allowed");
+    }
+    // ---- Steam overlay (check2): the per-game setting, and what was really loaded last run (below)
+    if (!steamManifest(g).empty()) {
+        int so = steamOverlayForGame();
+        if (so == 0) add(kOk, L"Steam overlay: off for this game");
+        else if (so == 1) add(kWarn, L"Steam overlay: on for this game", L"Steam > Library > right-click Far Cry 3 Blood Dragon > Properties > General: untick \"Enable the Steam Overlay while in-game\".");
+        else if (so == -1) add(kWarn, L"Steam overlay: not turned off for this game", L"Steam > Library > right-click Far Cry 3 Blood Dragon > Properties > General: untick \"Enable the Steam Overlay while in-game\".");
+    }
+    // ---- Xbox Game Bar recording (check2)
+    {
+        DWORD v = 0, n = sizeof v;
+        if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR", L"AppCaptureEnabled", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS && v == 1)
+            add(kInfo, L"Xbox Game Bar background recording is on", L"It hooks games too. If the game stutters, turn it off: Windows Settings > Gaming > Captures.");
+    }
+    // ---- the headset app (check2)
+    {
+        wstring xr = lower(openXrRuntime());
+        if (xr.find(L"virtualdesktop") != wstring::npos || xr.find(L"virtual desktop") != wstring::npos) {
+            if (processRunning(L"VirtualDesktop.Streamer.exe")) add(kOk, L"Virtual Desktop Streamer: running");
+            else add(kInfo, L"Virtual Desktop Streamer: not running now", L"Start it (and connect the headset) before the game.");
+        }
+    }
+    // ---- two copies of the game (check2)
+    {
+        vector<wstring> all = findGames();
+        bool steam = false, ubi = false;
+        for (auto& f : all) steam |= !steamManifest(f).empty(), ubi |= isUbiCopy(f);
+        if (steam && ubi)
+            add(kInfo, L"Steam and Ubisoft Connect copies both installed",
+                L"Steam's Play button starts the Ubisoft Connect copy. Use the desktop shortcuts to pick the copy, and install the mod into each.");
+    }
     // ---- compatibility settings on the exe (right-click > Properties > Compatibility)
     {
         wstring layers = regString(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", gameExe(g).c_str(), 0) + L" " +
@@ -405,6 +660,10 @@ static void checkFlow(bool afterInstall) {
     if (!afterInstall && !chooseGame()) return;
     auto done = [] { frame(L"Enter = Continue"); };
     for (;;) {
+        frame(L"Checking...  please wait");
+        box(20, 10, 40, 5, kBox, L"Check my PC");
+        put(23, 12, L"Looking at your PC (a few seconds)...", A(WHITE, BLUE));
+        flush();
         vector<CheckItem> items = checkPc(g_game);
         vector<std::pair<wstring, WORD>> lines;
         int todo = 0, warn = 0;
@@ -420,8 +679,8 @@ static void checkFlow(bool afterInstall) {
                 for (auto& w : wrap(c.advice, 64)) lines.push_back({L"       " + w, A(WHITE, BLUE)});
         }
         lines.push_back({L"", kItem});
-        lines.push_back({L"Setup can't see: Virtual Desktop's OpenXR choice inside the headset app, the Steam overlay", A(LGRAY, BLUE)});
-        lines.push_back({L"setting, or antivirus rules. The last game run shows most of those.", A(LGRAY, BLUE)});
+        lines.push_back({L"Setup can't see Virtual Desktop's settings inside the headset, or other antivirus programs'", A(LGRAY, BLUE)});
+        lines.push_back({L"history. The last game run (above) shows what really happened.", A(LGRAY, BLUE)});
         viewLines(L"Check my PC", lines);
 
         // What Setup can fix itself, one question for all.
@@ -431,7 +690,10 @@ static void checkFlow(bool afterInstall) {
         vector<wstring> text = {L"Setup can do these for you:"};
         for (auto* c : fixable) {
             if (c->fix == 3) { wantInstall = true; continue; }
-            text.push_back(c->fix == 1 ? L"* NVIDIA Threaded optimization Off, for this game only" : L"* Write the game's settings file, windowed");
+            text.push_back(c->fix == 1 ? L"* NVIDIA Threaded optimization Off, for this game only"
+                           : c->fix == 2 ? L"* Write the game's settings file, windowed"
+                           : c->fix == 4 ? L"* Let your Windows user change files in the game's bin folder"
+                                         : L"* Allow the game's exe in Controlled folder access");
         }
         if (wantInstall) text.push_back(L"* The rest need Install (1 on the main menu): it redoes the patch, lock, shortcut and mod file.");
         if (text.size() == 1 || (text.size() == 2 && wantInstall)) {
@@ -445,6 +707,21 @@ static void checkFlow(bool afterInstall) {
             if (f->fix == 1) {
                 wstring e = nv::setThreadedOptimizationOff();
                 res.push_back(e.empty() ? L"NVIDIA Threaded optimization: set Off for this game." : L"NVIDIA: " + e + L" Set it by hand (Setup tips).");
+            } else if (f->fix == 4) {
+                // Users group (S-1-5-32-545, any Windows language): modify, inherited, on bin only
+                wchar_t sys[MAX_PATH];
+                GetSystemDirectoryW(sys, MAX_PATH);
+                const wstring b = binDir(g_game);
+                runCapture(L"\"" + wstring(sys) + L"\\icacls.exe\" \"" + b + L"\" /grant *S-1-5-32-545:(OI)(CI)M", 15000);
+                runCapture(L"\"" + wstring(sys) + L"\\icacls.exe\" \"" + b + L"\\*\" /grant *S-1-5-32-545:M /C", 30000);  // files already there
+                res.push_back(normalUserCanWrite(b, true) ? L"bin folder: your Windows user can now save the mod's settings and log."
+                                                          : L"bin folder: couldn't change its permissions.");
+            } else if (f->fix == 5) {
+                wstring exe = gameExe(g_game);
+                for (size_t q = 0; (q = exe.find(L'\'', q)) != wstring::npos; q += 2) exe.insert(q, 1, L'\'');  // PowerShell quoting
+                std::string o = powershell(L"Add-MpPreference -ControlledFolderAccessAllowedApplications '" + exe + L"'; 'ok'", 20000);
+                res.push_back(o.find("ok") != std::string::npos && cfaAllows(gameExe(g_game)) ? L"Controlled folder access: the game is allowed."
+                              : L"Controlled folder access: couldn't add it. Windows Security > Ransomware protection > Allow an app.");
             } else if (f->fix == 2) {
                 wstring e = makeProfileIfNone(g_game);
                 res.push_back(e.empty() || e == L"there" ? L"Game settings file: written, windowed." : L"Game settings file: " + e);

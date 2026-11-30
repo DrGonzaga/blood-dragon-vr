@@ -53,7 +53,9 @@ order and stop at the first one that fixes it.
    folder can't be written). No log at all means the mod never loaded: usually antivirus. Open
    Windows Security, Virus & threat protection, Protection history. If Blood Dragon VR is there,
    choose Actions, Allow (or Restore). Then run Setup again and choose Install (it uses
-   dinput8.dll).
+   dinput8.dll). Game under C:\Program Files (the Ubisoft Connect default): Check my PC can
+   let the game save its settings and log there. Controlled folder access (ransomware protection)
+   can block the game's saves: Check my PC can allow the game.
 4. Turn off overlays and recorders: RivaTuner / MSI Afterburner, Discord, the Steam, Ubisoft
    Connect and NVIDIA overlays, OBS game capture, ReShade. They hook the same graphics as the
    mod.
