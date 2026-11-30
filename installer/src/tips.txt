@@ -1,8 +1,9 @@
 # BEFORE YOU PLAY
-You need Far Cry 3 Blood Dragon from Steam, started once without the mod, and a PC VR setup with a 32-bit OpenXR runtime. On a Quest, use Virtual Desktop and set its OpenXR runtime to VDXR. The main menu of Setup shows whether a 32-bit OpenXR runtime was found.
+You need Far Cry 3 Blood Dragon from Steam or Ubisoft Connect and a PC VR setup with a 32-bit OpenXR runtime. On a Quest, use Virtual Desktop and set its OpenXR runtime to VDXR. The main menu of Setup shows whether a 32-bit OpenXR runtime was found. You no longer need to start the game once without the mod first: Setup writes the game's settings file for you.
 
 # NVIDIA CONTROL PANEL
 AMD cards: there is nothing to set. Threaded optimization is an NVIDIA setting only.
+Quickest: run Setup, choose Check my PC and let it set this for you. By hand:
 1. Right-click the desktop and open NVIDIA Control Panel.
 2. Go to 3D Settings, then Manage 3D settings, then the Program Settings tab.
 3. Click Add and pick fc3_blooddragon_d3d11.exe. If it is not in the list, click Browse and open it from the game's bin folder.
@@ -24,6 +25,14 @@ Ubisoft's online servers for this game are closed, and a game update can undo th
 * Owning the game on Steam AND installing it in Ubisoft Connect: Steam's copy also starts through Ubisoft Connect, which then runs its own copy. Use the desktop shortcuts to choose the copy.
 * If you uninstall the Ubisoft Connect copy and the Steam copy then gets stuck on the Ubisoft splash screen or "Game installation not found": press Play once in Steam and pick a language when it asks. That redoes Steam's first-time setup, which tells Ubisoft Connect where the Steam copy is. If Steam then wants to update the game, cancel and use the desktop shortcut. Still stuck? Ask on the mod's GitHub page: there is a small registry fix.
 
+# PLAYING OFFLINE (UBISOFT CONNECT)
+The game's online services are closed, but Ubisoft Connect can still get in the way (sign-in windows, its overlay, waiting for the internet). First sign in to Ubisoft Connect once while online and tick "Remember me". Every offline method needs that one sign-in.
+* Nothing to do for the game itself: the mod answers the game's own internet calls with "no internet", and the desktop shortcut starts the game with its own -offline switch (an option when you install).
+* Easiest: in Ubisoft Connect, open the menu (three lines, top left) and choose Go Offline. It restarts offline. Steam copies: you can also set Steam to Offline Mode. To undo, choose Go Online in the same menu.
+* Advanced, settings file: close Ubisoft Connect completely (also from the system tray). Press Win+R, type %localappdata%\Ubisoft Game Launcher and press Enter. Open settings.yml in Notepad, change offline: false to offline: true and save. Optional: right-click the file, Properties, tick Read-only, so Connect can't change it back. To undo, untick Read-only and set it back to false. Connect updates can ignore this.
+* Advanced, firewall: open "Windows Defender Firewall with Advanced Security", then Outbound Rules, New Rule, Program. Pick UbisoftConnect.exe in the Ubisoft Game Launcher folder (usually C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher), then Block the connection, all profiles, and give it a name. Do the same for upc.exe. Connect then always starts offline. To undo, delete the two rules. This blocks Connect for all your Ubisoft games.
+* While offline, cloud saves don't sync (your saves stay on your PC) and Ubisoft's store and challenges are off.
+
 # STARTING A SESSION
 1. Put the headset on and connect to the PC in Virtual Desktop.
 2. Start the game from the Blood Dragon VR shortcut on your desktop.
@@ -38,10 +47,19 @@ Ubisoft's online servers for this game are closed, and a game update can undo th
 # OPENXR TOOLS AND API LAYERS (ADVANCED)
 The mod normally talks to your OpenXR runtime (VDXR, SteamVR...) directly, which skips OpenXR API layers such as OpenXR Toolkit. To use API layers, open bin\fc3vr.ini and under [vr] set OpenXrLoader=1, then restart the game. The mod then starts OpenXR through the Khronos loader (bin\openxr_loader.dll, installed by Setup), which finds your 32-bit API layers, including ones named in XR_ENABLE_API_LAYERS. Your runtime stays the same. Only 32-bit layers work (the game is 32-bit). If anything goes wrong, set it back to 0. The log (bin\fc3vr.log) says "XR: using the Khronos OpenXR loader" when it is on.
 
+# WON'T START, STAYS FLAT OR CRASHES AT START-UP
+Go through these in order and stop at the first one that fixes it. Quickest start: run Setup and choose Check my PC. It checks most of the steps below, says what is left and fixes what it can (NVIDIA setting included), and it shows how the last game run went.
+1. Read the red note. When VR can't start, the mod puts a red note on your desktop saying why (no headset found, wrong OpenXR runtime, another copy of the mod...). Do what it says. With no headset found, the mod keeps trying, so just connect the headset.
+2. Check the headset side. Virtual Desktop connected, with its OpenXR runtime set to VDXR. Setup's main menu shows your OpenXR runtime: it must not say 64-BIT ONLY (Pimax and some others: set SteamVR as the OpenXR runtime instead).
+3. Is there a log? Look for bin\fc3vr.log (or %localappdata%\BloodDragonVR\fc3vr.log if the game folder can't be written). No log at all means the mod never loaded: usually antivirus. Open Windows Security, Virus & threat protection, Protection history. If Blood Dragon VR is there, choose Actions, Allow (or Restore). Then run Setup again and choose Install (it uses dinput8.dll). Game installed under C:\Program Files (the Ubisoft Connect default): Check my PC can let the game save its settings and log there. Windows Security's Controlled folder access (ransomware protection) can block the game's saves: Check my PC tells you how to allow the game.
+4. Turn off overlays and recorders: RivaTuner / MSI Afterburner, Discord, the Steam, Ubisoft Connect and NVIDIA overlays, OBS game capture, ReShade. They hook the same graphics as the mod.
+5. NVIDIA cards: Threaded optimization Off for fc3_blooddragon_d3d11.exe. Check my PC can set it for you, or see NVIDIA CONTROL PANEL above.
+6. Does the game start without the mod? Open bin\fc3vr.ini and under [bd] set Engine=0 (flat picture, VR hooks off). If it still crashes, the cause is the game or the PC, not the mod: check overlays again, and in Steam or Ubisoft Connect verify the game files, then run Setup again. Set Engine=1 afterwards.
+7. Steam copy stuck at the Ubisoft splash screen or "Game installation not found": run Setup and choose Repair Steam registration.
+8. Still stuck? Tell us. Run Setup and choose Make a problem report: it puts one text file on your desktop with your PC, headset runtime and the end of the log. Open github.com/DrGonzaga/blood-dragon-vr/issues/new/choose, pick the bug report, and drag that file (and bin\fc3vr.log, zipped if it is big) into the form. A GitHub account is free.
+
 # IF SOMETHING GOES WRONG
 * Settings file: the game's bin\fc3vr.ini. Log: bin\fc3vr.log. Send the log with any problem report.
 * Settings in a mess: run Setup, choose Install and untick "Keep my current settings". Your old file is saved in the BloodDragonVR\backup folder.
-* Game won't start, or crashes straight away: open bin\fc3vr.ini and under [bd] set Engine=0. That switches the VR hooks off (flat screen in the headset), which shows whether the mod is the cause. Set it back to 1 afterwards.
-* Game shows flat on a big screen in the headset and the VR menu doesn't open: the mod didn't start. If there is no bin\fc3vr.log at all, the mod never loaded: run Setup, choose Install and tick "Load the mod as dinput8.dll". If there is a log, send it.
 * Game crashes at start-up even without the mod, on a CPU with many threads (for example 24 or more, such as an Intel Core i9 13900 or 14900): this is the game's own hardware check (systemdetection.dll), not the mod. The known fix is a Windows compatibility database for fc3_blooddragon_d3d11.exe made with Microsoft's Compatibility Administrator (32-bit), using the fixes ProcessorCountLie and ProcessorCountLieForHybridCPU with the value 8. That fix stops version.dll loading, so then install the mod as dinput8.dll (Setup ticks this for you when it finds the fix). Reinstalling the game or the VR runtime won't help with this crash.
 * To remove the mod, run Setup and choose Uninstall, or use Windows Settings, Apps.

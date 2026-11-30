@@ -83,12 +83,20 @@ bool ProfilePath(wchar_t *out) {
     wchar_t env[MAX_PATH];
     if (GetEnvironmentVariableW(L"OneDrive", env, MAX_PATH)) wcscpy(base[1], env), wcscat(base[1], L"\\Documents");
     if (GetEnvironmentVariableW(L"USERPROFILE", env, MAX_PATH)) wcscpy(base[2], env), wcscat(base[2], L"\\OneDrive\\Documents");
+    // harden1: more than one can exist (a profile written by the mod or Setup in Documents while the game keeps its
+    // own in OneDrive): use the newest, which is the one the game last saved.
+    bool found = false;
+    FILETIME best = {};
     for (auto &b : base) {
         if (!b[0] || wcslen(b) > MAX_PATH - 48) continue;
-        wcscpy(out, b), wcscat(out, g_bloodDragon ? L"\\My Games\\Far Cry 3 Blood Dragon\\GamerProfile.xml" : L"\\My Games\\Far Cry 3\\GamerProfile.xml");
-        if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return true;
+        wchar_t p[MAX_PATH];
+        wcscpy(p, b), wcscat(p, g_bloodDragon ? L"\\My Games\\Far Cry 3 Blood Dragon\\GamerProfile.xml" : L"\\My Games\\Far Cry 3\\GamerProfile.xml");
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (!GetFileAttributesExW(p, GetFileExInfoStandard, &a)) continue;
+        if (found && CompareFileTime(&a.ftLastWriteTime, &best) <= 0) continue;
+        wcscpy(out, p), best = a.ftLastWriteTime, found = true;
     }
-    return false;
+    return found;
 }
 
 char *ReadAll(const wchar_t *path, DWORD *size) {
@@ -135,10 +143,44 @@ const GfxProfileSetting kProfile[] = {
 };
 const int kProfileCount = sizeof kProfile / sizeof kProfile[0];
 
+// harden1 (v0.74): no profile = the game has never run on this PC. Its own first run would write one full
+// screen, which the headset picture can't use, and players had to start the game once without the mod. Write
+// the game's own first-run file, windowed, before the game looks for it (Setup does the same at install).
+static const char kProfileTemplate[] =
+#include "profile_template.inc"
+    ;
+static bool MakeProfile(wchar_t *out) {
+    wchar_t docs[MAX_PATH] = {};
+    wchar_t *k = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &k))) wcsncpy(docs, k, MAX_PATH - 1), CoTaskMemFree(k);
+    if (!docs[0] || wcslen(docs) > MAX_PATH - 64) return false;
+    wcscpy(out, docs), wcscat(out, L"\\My Games");
+    CreateDirectoryW(out, nullptr);
+    wcscat(out, L"\\Far Cry 3 Blood Dragon");
+    CreateDirectoryW(out, nullptr);
+    wcscat(out, L"\\GamerProfile.xml");
+    char lang[32] = "English";
+    DWORD n = sizeof lang;
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Ubisoft\\Far Cry 3 Blood Dragon", "language", RRF_RT_REG_SZ,
+                     nullptr, lang, &n) != ERROR_SUCCESS || !lang[0] || strpbrk(lang, "\"<>&"))
+        strcpy(lang, "English");
+    static char xml[sizeof kProfileTemplate + 32];
+    const char *at = strstr(kProfileTemplate, "%LANG%");
+    if (!at) return false;
+    snprintf(xml, sizeof xml, "%.*s%s%s", (int)(at - kProfileTemplate), kProfileTemplate, lang, at + 6);
+    HANDLE f = CreateFileW(out, GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD wrote = 0;
+    BOOL ok = WriteFile(f, xml, (DWORD)strlen(xml), &wrote, nullptr);
+    CloseHandle(f);
+    Log("gfx: no GamerProfile.xml (game never started on this PC): wrote a windowed one, language %s, at %ls", lang, out);
+    return ok && wrote == strlen(xml);
+}
+
 // At start-up, before the game reads its profile: write the menu's choices in.
 void GfxStartup() {
     wchar_t path[MAX_PATH], ini[MAX_PATH];
-    if (!ProfilePath(path)) {
+    if (!ProfilePath(path) && !(g_bloodDragon && MakeProfile(path))) {
         Log("gfx: GamerProfile.xml not found");
         return;
     }

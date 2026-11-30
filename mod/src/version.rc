@@ -1,0 +1,33 @@
+// harden1: the mod DLL's version resource (Makefile writes build/version.inc).
+#include <winver.h>
+#include "version.inc"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION VER_COMMAS
+PRODUCTVERSION VER_COMMAS
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "DrGonzaga (open source: github.com/DrGonzaga/blood-dragon-vr)"
+            VALUE "FileDescription", "Blood Dragon VR - VR mod for Far Cry 3 Blood Dragon (loads as dinput8.dll or version.dll)"
+            VALUE "FileVersion", VER_DOTS
+            VALUE "InternalName", "fc3vr"
+            VALUE "LegalCopyright", "DrGonzaga. Not affiliated with Ubisoft or Microsoft."
+            VALUE "OriginalFilename", "BloodDragonVR.dll"
+            VALUE "ProductName", "Blood Dragon VR"
+            VALUE "ProductVersion", VER_NAME
+            VALUE "Comments", "Game mod: forwards DirectInput / version calls to the real Windows DLL and adds OpenXR VR."
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

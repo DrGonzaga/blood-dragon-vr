@@ -6,6 +6,7 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -66,6 +67,23 @@ static PFN_xrEnumerateInstanceExtensionProperties p_xrEnumerateInstanceExtension
 
 enum class XrStage { NotStarted, Failed, Ready };
 static XrStage g_stage = XrStage::NotStarted;
+// harden1 (bd174): why VR isn't running, said on screen (guard.cpp Notice) as well as in the log, and a retry
+// every 5 s for the failures a player can fix while the game runs (headset not connected yet, Virtual Desktop
+// or SteamVR not started, headset disconnected). A missing or 64-bit-only runtime needs a restart: no retry.
+static char g_failWhy[200];
+static bool g_failPermanent;
+static DWORD g_retryAt;   // when Failed and not permanent: the next try (GetTickCount)
+static int g_retries;
+static bool g_quietRetry;  // after a few tries, failed calls aren't logged every 5 s
+static void SetFail(bool permanent, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_failWhy, sizeof g_failWhy, fmt, ap);
+    va_end(ap);
+    g_failPermanent = permanent;
+    GuardNote("Why", g_failWhy);  // check1: Setup's Check my PC shows it
+}
+const char *XrFailReason() { return g_failWhy; }
 static volatile bool g_quitting;  // quit1: the engine is closing (see XrBeforeEngineClose)
 
 static XrInstance g_instance = XR_NULL_HANDLE;
@@ -118,7 +136,7 @@ static float g_scrYaw, g_scrPos[3];
 
 static bool Check(XrResult r, const char *what) {
     if (XR_SUCCEEDED(r)) return true;
-    Log("XR: %s failed (%d)", what, (int)r);
+    if (!g_quietRetry) Log("XR: %s failed (%d)", what, (int)r);
     return false;
 }
 
@@ -132,6 +150,8 @@ static bool ReadActiveRuntimeJson(wchar_t *out, DWORD len) {
     return RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime", RRF_RT_REG_SZ,
                         nullptr, out, &bytes) == ERROR_SUCCESS;
 }
+
+bool XrActiveRuntime(wchar_t *out, DWORD len) { return ReadActiveRuntimeJson(out, len); }
 
 static bool LibraryPathFromJson(const wchar_t *jsonPath, wchar_t *out, DWORD len) {
     HANDLE f = CreateFileW(jsonPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -202,10 +222,12 @@ static bool LoadRuntime() {
     wchar_t json[MAX_PATH], lib[MAX_PATH];
     if (!ReadActiveRuntimeJson(json, MAX_PATH)) {
         Log("XR: no 32-bit OpenXR runtime registered");
+        SetFail(true, "VR didn't start: no 32-bit OpenXR runtime is set up. Use Virtual Desktop (VDXR) or SteamVR 2.17+ and set it as OpenXR runtime.");
         return false;
     }
     if (!LibraryPathFromJson(json, lib, MAX_PATH)) {
         Log("XR: couldn't read library_path from %ls", json);
+        SetFail(true, "VR didn't start: the OpenXR runtime's file can't be read. Set your VR app as OpenXR runtime again.");
         return false;
     }
     HMODULE rt = LoadLibraryW(lib);
@@ -230,12 +252,19 @@ static bool LoadRuntime() {
             }
             RegCloseKey(k);
         }
-        if (!rt) return false;
+        if (!rt) {
+            if (e == ERROR_BAD_EXE_FORMAT)
+                SetFail(true, "VR didn't start: your OpenXR runtime is 64-bit only. Set SteamVR (2.17 or later) or Virtual Desktop (VDXR) as OpenXR runtime.");
+            else
+                SetFail(true, "VR didn't start: the OpenXR runtime wouldn't load (Windows error %lu). Antivirus, or reinstall the VR app?", e);
+            return false;
+        }
     }
     auto negotiate =
         (PFN_xrNegotiateLoaderRuntimeInterface)GetProcAddress(rt, "xrNegotiateLoaderRuntimeInterface");
     if (!negotiate) {
         Log("XR: runtime has no xrNegotiateLoaderRuntimeInterface");
+        SetFail(true, "VR didn't start: the OpenXR runtime isn't a proper OpenXR runtime.");
         return false;
     }
     XrNegotiateLoaderInfo li = {};
@@ -250,7 +279,10 @@ static bool LoadRuntime() {
     rr.structType = XR_LOADER_INTERFACE_STRUCT_RUNTIME_REQUEST;
     rr.structVersion = XR_RUNTIME_INFO_STRUCT_VERSION;
     rr.structSize = sizeof rr;
-    if (!Check(negotiate(&li, &rr), "negotiate") || !rr.getInstanceProcAddr) return false;
+    if (!Check(negotiate(&li, &rr), "negotiate") || !rr.getInstanceProcAddr) {
+        SetFail(true, "VR didn't start: the OpenXR runtime refused to talk to the game.");
+        return false;
+    }
     g_gipa = rr.getInstanceProcAddr;
     Log("XR: loaded runtime %ls", lib);
     return true;
@@ -520,6 +552,7 @@ bool XrGetPad(VrPad *out) {
 static bool g_haveVisMask;
 static PFN_xrGetVisibilityMaskKHR p_xrGetVisibilityMaskKHR;
 
+static bool GetSystem();
 static bool CreateInstance() {
     g_gipa(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction *)&p_xrCreateInstance);
     g_gipa(XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties",
@@ -547,7 +580,11 @@ static bool CreateInstance() {
     ci.applicationInfo.apiVersion = XR_API_VERSION_1_0;
     ci.enabledExtensionCount = nexts;
     ci.enabledExtensionNames = exts;
-    if (!Check(p_xrCreateInstance(&ci, &g_instance), "xrCreateInstance")) return false;
+    if (!Check(p_xrCreateInstance(&ci, &g_instance), "xrCreateInstance")) {
+        g_instance = XR_NULL_HANDLE;
+        SetFail(false, "VR didn't start: the VR runtime didn't answer. Start Virtual Desktop / SteamVR; the mod keeps trying.");
+        return false;
+    }
 
 #define LOAD_FN(name) g_gipa(g_instance, #name, (PFN_xrVoidFunction *)&p_##name);
     XR_FUNCS(LOAD_FN)
@@ -558,10 +595,18 @@ static bool CreateInstance() {
     if (p_xrGetInstanceProperties && XR_SUCCEEDED(p_xrGetInstanceProperties(g_instance, &props)))
         Log("XR: runtime \"%s\" %u.%u.%u", props.runtimeName, XR_VERSION_MAJOR(props.runtimeVersion),
             XR_VERSION_MINOR(props.runtimeVersion), XR_VERSION_PATCH(props.runtimeVersion));
+    return GetSystem();
+}
 
+// harden1: the headset itself, apart from the instance, so it can be asked for again while the game runs.
+static bool GetSystem() {
     XrSystemGetInfo si = {XR_TYPE_SYSTEM_GET_INFO};
     si.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
-    if (!Check(p_xrGetSystem(g_instance, &si, &g_system), "xrGetSystem (is the headset connected?)")) return false;
+    if (!Check(p_xrGetSystem(g_instance, &si, &g_system), "xrGetSystem (is the headset connected?)")) {
+        g_system = XR_NULL_SYSTEM_ID;
+        SetFail(false, "VR didn't start: no headset found. Connect it (Virtual Desktop: connect to this PC); the mod keeps trying.");
+        return false;
+    }
     // The runtime's recommended size per eye (1.0 on the menu's resolution scale).
     XrViewConfigurationView views[2] = {{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
     uint32_t n = 0;
@@ -735,6 +780,7 @@ static bool CreateSessionFor(ID3D11Device *dev, const DXGI_SWAP_CHAIN_DESC &desc
     if (g_format == DXGI_FORMAT_UNKNOWN) {
         Log("XR: runtime offers no format compatible with the game's (%d); need a shader copy",
             (int)desc.BufferDesc.Format);
+        SetFail(true, "VR didn't start: the VR runtime offers no picture format the game can use (details in the log).");
         return false;
     }
     g_width = desc.BufferDesc.Width;
@@ -869,15 +915,41 @@ static void Init(IDXGISwapChain *sc) {
         return;
     }
     if (g_earlyDone) WaitForSingleObject(g_earlyDone, 15000);  // autores1: never two instances at once
-    bool ok = (g_instance || (LoadRuntime() && CreateInstance())) && CreateSessionFor(dev, desc);
+    // harden1: each part is only made if it isn't there yet, so a retry picks up where the last try stopped.
+    g_failWhy[0] = 0;
+    bool ok = (g_gipa || LoadRuntime()) && (g_instance || CreateInstance()) && (g_system != XR_NULL_SYSTEM_ID || GetSystem());
+    if (ok && !CreateSessionFor(dev, desc)) {
+        ok = false;
+        if (!g_failWhy[0]) SetFail(false, "VR didn't start: the headset session couldn't start (details in the log); the mod keeps trying.");
+    }
     dev->Release();  // the session keeps its own reference
     if (ok) {
         g_stage = XrStage::Ready;
         g_sessionChain = sc;
-    } else {
-        DestroySession();
-        Log("XR: disabled for this run; the game continues flat");
+        if (g_retries) Log("XR: the headset answered after %d tr%s", g_retries, g_retries == 1 ? "y" : "ies");
+        g_retries = 0, g_quietRetry = false, g_retryAt = 0;
+        NoticeClear();
+        GuardStage("vr");
+        GuardNote("ReachedVR", "1");
+        GuardNote("Why", "");
+        wchar_t rt[MAX_PATH];
+        if (g_recW && g_recH && ReadActiveRuntimeJson(rt, MAX_PATH)) GuardSetHeadsetSize(rt, g_recW, g_recH);
+        return;
     }
+    DestroySession();
+    if (!g_failWhy[0]) SetFail(true, "VR didn't start (details in bin\\fc3vr.log).");
+    static char s_said[200];
+    if (strcmp(s_said, g_failWhy)) {  // say each reason once, not on every retry
+        strcpy(s_said, g_failWhy);
+        Notice("%s", g_failWhy);
+    }
+    if (g_failPermanent || g_retries >= 720) {  // an hour of tries at most
+        Log("XR: disabled for this run; the game continues flat");
+        return;
+    }
+    if (!g_retries) Log("XR: not in VR yet; trying again every 5 s while the game runs flat");
+    if (++g_retries >= 3) g_quietRetry = true;
+    g_retryAt = GetTickCount() + 5000;
 }
 
 void XrOnSwapChainGoing(IDXGISwapChain *sc, const char *why) {
@@ -907,11 +979,25 @@ static void PollEvents() {
                 g_sessionRunning = false;
                 DestroySession();
                 g_stage = XrStage::Failed;
-                Log("XR: runtime ended the session; continuing flat");
+                if (e->state == XR_SESSION_STATE_LOSS_PENDING) {
+                    // harden1: the headset went away (Virtual Desktop disconnected, headset off): look for it again
+                    g_system = XR_NULL_SYSTEM_ID;
+                    g_retries = 1, g_retryAt = GetTickCount() + 5000;
+                    SetFail(false, "The headset disconnected. The game continues flat; the mod looks for the headset every 5 s.");
+                    Log("XR: the headset was lost; continuing flat and looking for it every 5 s");
+                    Notice("%s", g_failWhy);
+                } else {
+                    SetFail(true, "The VR runtime closed the game's VR session. Restart the game to go back to VR.");
+                    Log("XR: runtime ended the session; continuing flat");
+                }
+                return;  // the session's handles are gone: no more events for it this frame
             }
         } else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
             g_sessionRunning = false;
             g_stage = XrStage::Failed;
+            SetFail(true, "The VR runtime shut down. Restart the game to go back to VR.");
+            Log("XR: the runtime is going away (instance loss pending); continuing flat");
+            Notice("%s", g_failWhy);
         }
         ev = {XR_TYPE_EVENT_DATA_BUFFER};
     }
@@ -1341,6 +1427,7 @@ static void CloseForQuit(const char *who) {
 extern "C" void __cdecl XrBeforeEngineClose() {
     LockInit();
     IniFlush();  // settings1: any setting still waiting to be written
+    GuardStage("exited");  // harden1: the game is closing normally (a crash after this isn't the run's fault)
     if (!g_closeDone) g_closeDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     bool renderAlive = g_presentThread && g_presentThread != GetCurrentThreadId() &&
                        GetTickCount() - g_lastPresentTick < 250;
@@ -1411,6 +1498,9 @@ static void OnPresent(IDXGISwapChain *sc) {
     // quit2: the game still presents a frame or two while it shuts down; opening a
     // new headset session then failed and the runtime crashed (trim2, 1 Nov).
     if (g_stage == XrStage::NotStarted && sc == g_closedChain) return;
+    // harden1: a failure that can be fixed while the game runs is tried again every 5 s
+    if (g_stage == XrStage::Failed && !g_failPermanent && g_retryAt && (int)(GetTickCount() - g_retryAt) >= 0 && !g_quitting)
+        g_retryAt = 0, g_stage = XrStage::NotStarted;
     if (g_stage == XrStage::NotStarted) g_closedChain = nullptr, Init(sc);
     if (g_stage == XrStage::Failed) return;
     PollEvents();

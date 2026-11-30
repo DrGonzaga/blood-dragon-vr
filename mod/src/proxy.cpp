@@ -87,7 +87,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         }
         Fc3vrStart(inst);
     } else if (reason == DLL_PROCESS_DETACH) {
-        if (!g_second) LogFlush();  // quiet1: last buffered lines on a normal exit
+        if (!g_second) GuardStage("exited"), LogFlush();  // quiet1: last buffered lines on a normal exit; harden1: a clean end
     }
     return TRUE;
 }

@@ -4,7 +4,8 @@ A full VR mod for Far Cry 3 Blood Dragon: 6DoF head tracking, motion-controlled 
 bow, throwing, a synthwave VR menu and lots more.
 
 WHAT YOU NEED
-* Far Cry 3 Blood Dragon on Steam or Ubisoft Connect, updated, and started once without the mod.
+* Far Cry 3 Blood Dragon on Steam or Ubisoft Connect, updated. (You no longer need to start it once
+  without the mod: Setup writes the game's settings file for you.)
   Other versions (GOG, old patches) are untested; Setup warns you if yours differs.
 * A PC VR headset with a 32-bit OpenXR runtime. Tested on Quest 3 with Virtual Desktop
   (set Virtual Desktop's OpenXR runtime to VDXR).
@@ -15,7 +16,9 @@ INSTALL (EASY WAY)
 2. Run BloodDragonVR-Setup-<version>.exe. If Windows says "Windows protected your PC",
    click More info, then Run anyway (the program isn't signed). Click Yes on the admin prompt.
 3. Choose 1 Install, check the game folder, and press Enter on INSTALL NOW.
-4. Read Setup tips (NVIDIA settings matter), then start the game from the new desktop shortcut.
+4. Setup then runs Check my PC: it lists anything still to do (NVIDIA setting, headset runtime,
+   overlays...) and fixes what it can. Then start the game from the new desktop shortcut.
+   Run Check my PC again from Setup's main menu any time, also after a game run that went wrong.
 
 Setup backs up every file it changes into the game's BloodDragonVR\backup folder.
 To update, run a newer Setup and choose Install (tick "Keep my current settings" to keep yours).
@@ -35,6 +38,62 @@ IN THE GAME
 * "Blood Dragon VR controls.pdf" has the same controls pictures to read before you play.
 * The game's button prompts show the VR controls. Their wording is in bin\bdvr-prompts.txt (plain text, editable).
 * Settings live in bin\fc3vr.ini. The log is bin\fc3vr.log: please include it with bug reports.
+
+WON'T START, STAYS FLAT OR CRASHES AT START-UP
+Quickest start: run Setup and choose Check my PC. It checks most of the steps below, says what
+is left, fixes what it can and shows how the last game run went. Otherwise go through these in
+order and stop at the first one that fixes it.
+1. Read the red note. When VR can't start, the mod puts a red note on your desktop saying why
+   (no headset found, wrong OpenXR runtime, another copy of the mod...). Do what it says. With
+   no headset found, the mod keeps trying, so just connect the headset.
+2. Check the headset side. Virtual Desktop connected, with its OpenXR runtime set to VDXR.
+   Setup's main menu shows your OpenXR runtime: it must not say 64-BIT ONLY (Pimax and some
+   others: set SteamVR as the OpenXR runtime instead).
+3. Is there a log? Look for bin\fc3vr.log (or %localappdata%\BloodDragonVR\fc3vr.log if the game
+   folder can't be written). No log at all means the mod never loaded: usually antivirus. Open
+   Windows Security, Virus & threat protection, Protection history. If Blood Dragon VR is there,
+   choose Actions, Allow (or Restore). Then run Setup again and choose Install (it uses
+   dinput8.dll). Game under C:\Program Files (the Ubisoft Connect default): Check my PC can
+   let the game save its settings and log there. Controlled folder access (ransomware protection)
+   can block the game's saves: Check my PC tells you how to allow the game.
+4. Turn off overlays and recorders: RivaTuner / MSI Afterburner, Discord, the Steam, Ubisoft
+   Connect and NVIDIA overlays, OBS game capture, ReShade. They hook the same graphics as the
+   mod.
+5. NVIDIA cards: Threaded optimization Off for fc3_blooddragon_d3d11.exe. Check my PC can set
+   it for you (or see Setup's tips, NVIDIA CONTROL PANEL).
+6. Does the game start without the mod? Open bin\fc3vr.ini and under [bd] set Engine=0 (flat
+   picture, VR hooks off). If it still crashes, the cause is the game or the PC, not the mod:
+   check overlays again, and in Steam or Ubisoft Connect verify the game files, then run Setup
+   again. Set Engine=1 afterwards.
+7. Steam copy stuck at the Ubisoft splash screen or "Game installation not found": run Setup and
+   choose Repair Steam registration.
+8. Still stuck? Tell us. Run Setup and choose Make a problem report: it puts one text file on
+   your desktop with your PC, headset runtime and the end of the log. Open
+   github.com/DrGonzaga/blood-dragon-vr/issues/new/choose, pick the bug report, and drag that
+   file (and bin\fc3vr.log, zipped if it is big) into the form. A GitHub account is free.
+
+PLAYING OFFLINE (UBISOFT CONNECT)
+The game's online services are closed, but Ubisoft Connect can still get in the way (sign-in
+windows, its overlay, waiting for the internet). First sign in to Ubisoft Connect once while
+online and tick "Remember me". Every offline method needs that one sign-in.
+* Nothing to do for the game itself: the mod answers the game's own internet calls with "no
+  internet", and the desktop shortcut starts the game with its own -offline switch (an option
+  when you install).
+* Easiest: in Ubisoft Connect, open the menu (three lines, top left) and choose Go Offline. It
+  restarts offline. Steam copies: you can also set Steam to Offline Mode. To undo, choose Go
+  Online in the same menu.
+* Advanced, settings file: close Ubisoft Connect completely (also from the system tray). Press
+  Win+R, type %localappdata%\Ubisoft Game Launcher and press Enter. Open settings.yml in
+  Notepad, change offline: false to offline: true and save. Optional: right-click the file,
+  Properties, tick Read-only, so Connect can't change it back. To undo, untick Read-only and set
+  it back to false. Connect updates can ignore this.
+* Advanced, firewall: open "Windows Defender Firewall with Advanced Security", then Outbound
+  Rules, New Rule, Program. Pick UbisoftConnect.exe in the Ubisoft Game Launcher folder (usually
+  C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher), then Block the connection, all
+  profiles, and give it a name. Do the same for upc.exe. Connect then always starts offline. To
+  undo, delete the two rules. This blocks Connect for all your Ubisoft games.
+* While offline, cloud saves don't sync (your saves stay on your PC) and Ubisoft's store and
+  challenges are off.
 
 KNOWN LIMITS
 * Made and tested on one PC (Quest 3, Virtual Desktop, NVIDIA). Other headsets should work but are

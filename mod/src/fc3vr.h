@@ -573,6 +573,23 @@ int *StereoWakeKeep();    // fast1/wake3: wake a sleeping worker only while fewe
 bool *StereoFastCheck();  // fast1: quick stand-in for the game's IsBadWritePtr over locked buffers
 bool PatchImport(HMODULE mod, const char *dll, const char *name, void *hook, void **orig);  // res.cpp
 void CpuFixStart();  // cpufix1: the game's many-CPU start-up crash (systemdetection.dll)
+
+// harden1 (bd174, guard.cpp): start-up safety and plain messages for players.
+void Notice(const char *fmt, ...);  // a one-line reason in a small box over the game window (and the log)
+void NoticeClear();                 // VR is up: the box goes
+void GuardNameThread(const char *name);          // the mod's own threads, named in crash lines
+const char *GuardThreadName(DWORD tid);
+void GuardStart(const wchar_t *logPath, const char *build);  // bin\fc3vr-state.ini: last run's stage, crashed steps
+void GuardStage(const char *stage);               // "loading", "game window", "vr", "exited"
+void GuardNote(const char *key, const char *val); // check1: [run] ReachedVR / Why / Overlays, read by Setup's Check my PC
+bool GuardStepBegin(const char *step);            // false: this step crashed the game before, skip it
+void GuardStepEnd(const char *step);
+bool GuardHeadsetSize(const wchar_t *runtime, UINT *w, UINT *h);  // recommended size per eye from the last good run
+void GuardSetHeadsetSize(const wchar_t *runtime, UINT w, UINT h);
+void GuardScanBin(HMODULE self, const char *build);  // other copies of the mod / other mods' DLLs in bin
+void GuardLogOverlays();                              // overlays and capture tools loaded into the game
+bool XrActiveRuntime(wchar_t *out, DWORD len);        // xr.cpp: the 32-bit OpenXR runtime's json path (no loading)
+const char *XrFailReason();                           // xr.cpp: why VR isn't running ("" when it is or hasn't tried)
 void StereoGpuProfile();  // 10 s GPU-by-pass profile into the log
 DWORD EngineGameThread();  // shots follow the right controller  // laser.cpp: aim beam from the right hand, before each eye's Present
 bool EngineAimBasis(float r[3], float u[3], float f[3], float camFwd[3]);  // level on-foot camera basis + its forward  // every 10 s: who reads the player's bones  // Numpad 1: name the code that reads the right stick's axis values  // Numpad 2: find the player's look direction in memory
