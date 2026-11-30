@@ -22,7 +22,7 @@ build/fc3vr.dll: $(OBJ) build/obj/version.o src/proxy.def
 # harden1: a version resource (what the file is and who made it), shown in Explorer's Properties > Details and
 # read by antivirus scanners; files with none look like anonymous malware to their heuristics. VERSION is the
 # release number (0.74.0.174 = v0.74, build bd174).
-VERSION ?= 0.74.0.174
+VERSION ?= 0.74.0.175
 WINDRES ?= $(patsubst %g++-posix,%windres,$(patsubst %g++,%windres,$(CXX)))
 build/obj/version.o: src/version.rc build/name.txt
 	@mkdir -p build/obj

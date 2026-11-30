@@ -43,7 +43,9 @@ Download `BloodDragonVR-v0.73-BETA.zip` from [Releases](https://github.com/DrGon
    administrator prompt.
 3. Choose **Install**, check the game folder it found (it asks Steam), and press **INSTALL NOW**.
    Mouse or keyboard both work.
-4. Read **Setup tips** (NVIDIA settings matter), then start the game from the new desktop shortcut.
+4. Setup then runs **Check my PC**: it lists anything still to do (NVIDIA setting, headset runtime, overlays...)
+   and fixes what it can. Then start the game from the new desktop shortcut. Run Check my PC again from the
+   main menu any time, for example after a game run that went wrong.
 
 Setup backs up everything it changes into `<game>\BloodDragonVR\backup`. To update, run a newer Setup
 and choose Install; tick **Keep my current settings** to keep your `fc3vr.ini`.
@@ -161,12 +163,13 @@ the original exe if you 4 GB-patched it.
 
 ### Won't start, stays flat or crashes at start-up
 
-Go through these in order and stop at the first one that fixes it.
+Quickest start: run Setup and choose **Check my PC**. It checks most of the steps below, says what is left, fixes what it can (the NVIDIA setting included) and shows how the last game run went. Otherwise go through these in order and stop at the first one that fixes it.
+
 1. Read the red note. When VR can't start, the mod puts a red note on your desktop saying why (no headset found, wrong OpenXR runtime, another copy of the mod...). Do what it says. With no headset found, the mod keeps trying, so just connect the headset.
 2. Check the headset side. Virtual Desktop connected, with its OpenXR runtime set to VDXR. Setup's main menu shows your OpenXR runtime: it must not say 64-BIT ONLY (Pimax and some others: set SteamVR as the OpenXR runtime instead).
 3. Is there a log? Look for `bin\fc3vr.log` (or `%localappdata%\BloodDragonVR\fc3vr.log` if the game folder can't be written). No log at all means the mod never loaded: usually antivirus. Open Windows Security, Virus & threat protection, Protection history. If Blood Dragon VR is there, choose Actions, Allow (or Restore). Then run Setup again and choose Install (it uses dinput8.dll).
 4. Turn off overlays and recorders: RivaTuner / MSI Afterburner, Discord, the Steam, Ubisoft Connect and NVIDIA overlays, OBS game capture, ReShade. They hook the same graphics as the mod.
-5. NVIDIA cards: Threaded optimization Off for `fc3_blooddragon_d3d11.exe` (Setup tips, NVIDIA CONTROL PANEL).
+5. NVIDIA cards: Threaded optimization Off for `fc3_blooddragon_d3d11.exe`. Check my PC can set it for you (or see Setup tips, NVIDIA CONTROL PANEL).
 6. Does the game start without the mod? Open `bin\fc3vr.ini` and under `[bd]` set `Engine=0` (flat picture, VR hooks off). If it still crashes, the cause is the game or the PC, not the mod: check overlays again, and in Steam or Ubisoft Connect verify the game files, then run Setup again. Set `Engine=1` afterwards.
 7. Steam copy stuck at the Ubisoft splash screen or "Game installation not found": run Setup and choose Repair Steam registration.
 8. Still stuck? Tell us. Run Setup and choose Make a problem report: it puts one text file on your desktop with your PC, headset runtime and the end of the log. Open [New issue](https://github.com/DrGonzaga/blood-dragon-vr/issues/new/choose), pick the bug report, and drag that file (and `bin\fc3vr.log`, zipped if it is big) into the form. A GitHub account is free.

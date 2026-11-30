@@ -1431,6 +1431,7 @@ static bool inputLine(const wstring& title, const wstring& prompt, wstring& val,
     }
 }
 
+static void viewLines(const wstring& title, const vector<std::pair<wstring, WORD>>& lines);
 static void viewTips() {
     vector<std::pair<wstring, WORD>> lines;
     wstring all = utf8(resourceString(IDR_TIPS));
@@ -1450,11 +1451,16 @@ static void viewTips() {
         }
         p = e + 1;
     }
+    viewLines(L"Setup tips", lines);
+}
+
+// A scrolling page of coloured lines (Setup tips, Check my PC).
+static void viewLines(const wstring& title, const vector<std::pair<wstring, WORD>>& lines) {
     int top = 0;
     for (;;) {
         frame(L"\x2191\x2193 PgUp PgDn = Scroll   Esc = Back");
         int x = 2, y = 8, w = W - 4, h = H - 9;
-        box(x, y, w, h, kBox, L"Setup tips");
+        box(x, y, w, h, kBox, title);
         put(x + w - 12, y + h - 1, L"\x25C4 Back \x25BA", A(BLACK, CYAN));
         int rows = h - 2;
         int maxTop = std::max(0, (int)lines.size() - rows);
@@ -1621,6 +1627,8 @@ static void appendFile(std::string& out, const char* title, const wstring& p, si
     out += d;
     if (out.back() != '\n') out += "\r\n";
 }
+#include "check.inc"
+
 static wstring makeReport(const wstring& g) {
     std::string r;
     auto line = [&](const std::string& k, const wstring& v) { r += k + ": " + narrow(v) + "\r\n"; };
@@ -1663,6 +1671,7 @@ static wstring makeReport(const wstring& g) {
     }
     line("Game folder", g.empty() ? L"not chosen" : g);
     if (!g.empty()) {
+        r += "\r\n===== Check my PC =====\r\n" + checkText(checkPc(g)) + "\r\n";
         line("Engine DLL", std::to_wstring(engineDllSize(g)) + L" bytes (" +
                                (isUbiCopy(g) ? L"Ubisoft Connect" : knownGameVersion(g) ? L"Steam" : L"UNKNOWN version") + L")");
         wstring err;
@@ -1822,19 +1831,13 @@ static void installFlow() {
         dialog(L"Install stopped", {err, L"Nothing else was changed after this point. You can run Setup again."}, {L"OK"}, kErr, done);
         return;
     }
-    int c2 = dialog(L"Install complete", {
+    dialog(L"Install complete", {
         L"Blood Dragon VR " + wstring(kBuild) + L" is installed.",
         L"",
-        L"1. NVIDIA cards: set Threaded optimization to Off in NVIDIA Control Panel (see Setup tips). AMD: nothing to set.",
-        L"2. Connect the headset to the PC in Virtual Desktop.",
-        L"3. Start the game from the Blood Dragon VR shortcut on your desktop.",
-        runtimeBits() == 64 ? L"WARNING: your OpenXR runtime is 64-bit only and won't run this game. Set SteamVR (2.17 or later) or "
-                              L"Virtual Desktop (VDXR) as OpenXR runtime."
-        : runtimeBits() == 0 ? L"WARNING: no 32-bit OpenXR runtime is set. Set SteamVR (2.17 or later) or Virtual Desktop (VDXR) as OpenXR runtime."
-                             : L""},
-        {L"Controls guide", L"Setup tips", L"Main menu"}, kDlg, done);
-    if (c2 == 0) openPictures();
-    else if (c2 == 1) viewTips();
+        L"Next, Setup checks your PC for anything still to do (NVIDIA setting, headset runtime, overlays...) and fixes what "
+        L"it can. After that: connect the headset in Virtual Desktop and start the game from the desktop shortcut."},
+        {L"Check my PC"}, kDlg, done);
+    checkFlow(true);  // check1: every step checked, and fixed where Setup can
 }
 
 static void uninstallFlow(bool fromApps) {
@@ -1892,18 +1895,19 @@ static int interactive(bool uninstallOnly) {
     for (;;) {
         bool installed = !g_game.empty() && fileExists(stateFile(g_game));
         vector<wstring> items = {installed ? L"1  Update Blood Dragon VR" : L"1  Install Blood Dragon VR",
-                                 L"2  Uninstall", L"3  Controls guide  (opens the PDF)",
-                                 L"4  Setup tips  (NVIDIA, Ubisoft, starting up)",
-                                 L"5  Make a problem report  (for GitHub)", L"6  Repair Steam registration", L"7  Exit"};
+                                 L"2  Check my PC  (what's left to do)", L"3  Uninstall", L"4  Controls guide  (opens the PDF)",
+                                 L"5  Setup tips  (NVIDIA, Ubisoft, starting up)",
+                                 L"6  Make a problem report  (for GitHub)", L"7  Repair Steam registration", L"8  Exit"};
         int c = menu(L"Main menu", items, sel, 12, 54, mainBackground);
-        if (c < 0 || c == 6) break;
+        if (c < 0 || c == 7) break;
         sel = c;
         if (c == 0) installFlow();
-        else if (c == 1) uninstallFlow(false);
-        else if (c == 2) openPictures();
-        else if (c == 3) viewTips();
-        else if (c == 4) reportFlow();
-        else if (c == 5) steamRepairFlow();
+        else if (c == 1) checkFlow(false);
+        else if (c == 2) uninstallFlow(false);
+        else if (c == 3) openPictures();
+        else if (c == 4) viewTips();
+        else if (c == 5) reportFlow();
+        else if (c == 6) steamRepairFlow();
     }
     consoleDone();
     return 0;

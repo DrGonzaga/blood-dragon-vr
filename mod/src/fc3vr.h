@@ -581,6 +581,7 @@ void GuardNameThread(const char *name);          // the mod's own threads, named
 const char *GuardThreadName(DWORD tid);
 void GuardStart(const wchar_t *logPath, const char *build);  // bin\fc3vr-state.ini: last run's stage, crashed steps
 void GuardStage(const char *stage);               // "loading", "game window", "vr", "exited"
+void GuardNote(const char *key, const char *val); // check1: [run] ReachedVR / Why / Overlays, read by Setup's Check my PC
 bool GuardStepBegin(const char *step);            // false: this step crashed the game before, skip it
 void GuardStepEnd(const char *step);
 bool GuardHeadsetSize(const wchar_t *runtime, UINT *w, UINT *h);  // recommended size per eye from the last good run

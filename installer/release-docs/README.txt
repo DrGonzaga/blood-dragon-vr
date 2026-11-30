@@ -16,7 +16,9 @@ INSTALL (EASY WAY)
 2. Run BloodDragonVR-Setup-<version>.exe. If Windows says "Windows protected your PC",
    click More info, then Run anyway (the program isn't signed). Click Yes on the admin prompt.
 3. Choose 1 Install, check the game folder, and press Enter on INSTALL NOW.
-4. Read Setup tips (NVIDIA settings matter), then start the game from the new desktop shortcut.
+4. Setup then runs Check my PC: it lists anything still to do (NVIDIA setting, headset runtime,
+   overlays...) and fixes what it can. Then start the game from the new desktop shortcut.
+   Run Check my PC again from Setup's main menu any time, also after a game run that went wrong.
 
 Setup backs up every file it changes into the game's BloodDragonVR\backup folder.
 To update, run a newer Setup and choose Install (tick "Keep my current settings" to keep yours).
@@ -38,7 +40,9 @@ IN THE GAME
 * Settings live in bin\fc3vr.ini. The log is bin\fc3vr.log: please include it with bug reports.
 
 WON'T START, STAYS FLAT OR CRASHES AT START-UP
-Go through these in order and stop at the first one that fixes it.
+Quickest start: run Setup and choose Check my PC. It checks most of the steps below, says what
+is left, fixes what it can and shows how the last game run went. Otherwise go through these in
+order and stop at the first one that fixes it.
 1. Read the red note. When VR can't start, the mod puts a red note on your desktop saying why
    (no headset found, wrong OpenXR runtime, another copy of the mod...). Do what it says. With
    no headset found, the mod keeps trying, so just connect the headset.
@@ -53,8 +57,8 @@ Go through these in order and stop at the first one that fixes it.
 4. Turn off overlays and recorders: RivaTuner / MSI Afterburner, Discord, the Steam, Ubisoft
    Connect and NVIDIA overlays, OBS game capture, ReShade. They hook the same graphics as the
    mod.
-5. NVIDIA cards: Threaded optimization Off for fc3_blooddragon_d3d11.exe (Setup's tips, NVIDIA
-   CONTROL PANEL).
+5. NVIDIA cards: Threaded optimization Off for fc3_blooddragon_d3d11.exe. Check my PC can set
+   it for you (or see Setup's tips, NVIDIA CONTROL PANEL).
 6. Does the game start without the mod? Open bin\fc3vr.ini and under [bd] set Engine=0 (flat
    picture, VR hooks off). If it still crashes, the cause is the game or the PC, not the mod:
    check overlays again, and in Steam or Ubisoft Connect verify the game files, then run Setup

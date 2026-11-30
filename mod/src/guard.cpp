@@ -209,6 +209,21 @@ void GuardStart(const wchar_t *logPath, const char *build) {
     Wide(build, wb, 64);
     W(L"run", L"Build", wb);
     W(L"run", L"Stage", L"loading");
+    // check1 (bd175): how this run goes, for Setup's "Check my PC"
+    W(L"run", L"ReachedVR", L"0");
+    W(L"run", L"Why", L"");
+    W(L"run", L"Overlays", L"");
+}
+
+void GuardNote(const char *key, const char *val) {
+    static char last[3][240];  // only write when it changes (the retry sets the same reason every 5 s)
+    int i = !strcmp(key, "ReachedVR") ? 0 : !strcmp(key, "Why") ? 1 : 2;
+    if (!strcmp(last[i], val)) return;
+    snprintf(last[i], sizeof last[i], "%s", val);
+    wchar_t wk[32], wv[240];
+    Wide(key, wk, 32);
+    Wide(val, wv, 240);
+    W(L"run", wk, wv);
 }
 
 void GuardStage(const char *stage) {
@@ -321,6 +336,7 @@ void GuardLogOverlays() {
         {"reshade", "ReShade"}, {"fraps", "Fraps"}, {"action_x86", "Mirillis Action"}, {"bdcamvk", "Bandicam"},
         {"medal-hook", "Medal"}, {"xsplit", "XSplit"}, {"hooks32", "a hook DLL"}};
     int named = 0;
+    char list[240] = "";
     for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 512; ++i) {
         char path[MAX_PATH], low[MAX_PATH];
         if (!GetModuleFileNameA(mods[i], path, MAX_PATH)) continue;
@@ -329,12 +345,23 @@ void GuardLogOverlays() {
         size_t k = 0;
         for (; base[k] && k < MAX_PATH - 1; ++k) low[k] = (char)tolower((unsigned char)base[k]);
         low[k] = 0;
+        // check1: Ubisoft Connect's overlay lives in the launcher's folder (the game's own uplay loader in bin isn't one)
+        char lowPath[MAX_PATH];
+        size_t j = 0;
+        for (; path[j] && j < MAX_PATH - 1; ++j) lowPath[j] = (char)tolower((unsigned char)path[j]);
+        lowPath[j] = 0;
+        const char *what = nullptr;
+        if (strstr(lowPath, "\\ubisoft game launcher\\") && strstr(low, "overlay")) what = "Ubisoft Connect overlay";
         for (auto &e : kKnown)
-            if (strstr(low, e[0])) {
-                Log("overlay: %s is loaded (%s)", base, e[1]);
-                ++named;
-                break;
-            }
+            if (!what && strstr(low, e[0])) what = e[1];
+        if (!what) continue;
+        Log("overlay: %s is loaded (%s)", base, what);
+        ++named;
+        if (!strstr(list, what) && strlen(list) + strlen(what) + 3 < sizeof list) {
+            if (list[0]) strcat(list, ", ");
+            strcat(list, what);
+        }
     }
+    GuardNote("Overlays", list);
     if (named) Log("overlay: %d overlay or capture tool(s) loaded; if the game crashes or stutters, try turning them off for this game", named);
 }

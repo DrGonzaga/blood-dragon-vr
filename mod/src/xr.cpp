@@ -81,6 +81,7 @@ static void SetFail(bool permanent, const char *fmt, ...) {
     vsnprintf(g_failWhy, sizeof g_failWhy, fmt, ap);
     va_end(ap);
     g_failPermanent = permanent;
+    GuardNote("Why", g_failWhy);  // check1: Setup's Check my PC shows it
 }
 const char *XrFailReason() { return g_failWhy; }
 static volatile bool g_quitting;  // quit1: the engine is closing (see XrBeforeEngineClose)
@@ -929,6 +930,8 @@ static void Init(IDXGISwapChain *sc) {
         g_retries = 0, g_quietRetry = false, g_retryAt = 0;
         NoticeClear();
         GuardStage("vr");
+        GuardNote("ReachedVR", "1");
+        GuardNote("Why", "");
         wchar_t rt[MAX_PATH];
         if (g_recW && g_recH && ReadActiveRuntimeJson(rt, MAX_PATH)) GuardSetHeadsetSize(rt, g_recW, g_recH);
         return;
