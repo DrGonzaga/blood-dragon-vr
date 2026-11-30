@@ -11,7 +11,7 @@ enum CheckState { kOk, kFix, kWarn, kInfo, kUnknown };
 struct CheckItem {
     CheckState st;
     wstring title, advice;
-    int fix = 0;  // 1 = NVIDIA threaded optimization, 2 = game settings file, 3 = run Install, 4 = bin writable, 5 = Controlled folder access
+    int fix = 0;  // 1 = NVIDIA threaded optimization, 2 = game settings file, 3 = run Install, 4 = bin writable
 };
 
 // ---- NVIDIA driver settings (NVAPI DRS), loaded at run time: no NVIDIA SDK needed, nothing happens on AMD/Intel ----
@@ -187,69 +187,6 @@ static bool processRunning(const wchar_t* exe) {
     return hit;
 }
 
-// check2: run a command hidden and keep what it prints (PowerShell for Windows Security's own answers). "" on failure.
-static std::string runCapture(wstring cmd, DWORD timeoutMs) {
-    SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
-    HANDLE rd = nullptr, wr = nullptr;
-    if (!CreatePipe(&rd, &wr, &sa, 0)) return {};
-    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si = {sizeof si};
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    si.hStdOutput = wr;
-    si.hStdError = wr;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    PROCESS_INFORMATION pi;
-    std::string out;
-    if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        CloseHandle(wr);
-        wr = nullptr;
-        DWORD start = GetTickCount();
-        for (;;) {
-            DWORD avail = 0;
-            if (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail) {
-                char b[4096];
-                DWORD got = 0;
-                if (ReadFile(rd, b, sizeof b, &got, nullptr) && got) out.append(b, got);
-                continue;
-            }
-            if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) {
-                DWORD got = 0;
-                char b[4096];
-                while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail && ReadFile(rd, b, sizeof b, &got, nullptr) && got) out.append(b, got);
-                break;
-            }
-            if (GetTickCount() - start > timeoutMs) { TerminateProcess(pi.hProcess, 1); out.clear(); break; }
-        }
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-    if (wr) CloseHandle(wr);
-    CloseHandle(rd);
-    return out;
-}
-// 64-bit PowerShell from 32-bit Setup (Sysnative), so Windows Security's cmdlets answer.
-static std::string powershell(const wstring& script, DWORD timeoutMs = 20000) {
-    wchar_t win[MAX_PATH];
-    GetWindowsDirectoryW(win, MAX_PATH);
-    wstring ps = wstring(win) + L"\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe";
-    if (!fileExists(ps)) ps = wstring(win) + L"\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-    return runCapture(L"\"" + ps + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + script + L"\"", timeoutMs);
-}
-static vector<std::string> outLines(const std::string& s) {
-    vector<std::string> v;
-    size_t p = 0;
-    while (p < s.size()) {
-        size_t e = s.find('\n', p);
-        if (e == std::string::npos) e = s.size();
-        std::string l = s.substr(p, e - p);
-        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
-        if (!l.empty()) v.push_back(l);
-        p = e + 1;
-    }
-    return v;
-}
-static wstring widen(const std::string& s) { return utf8(s); }
 static bool startsWithI(const wstring& a, const wstring& b) { return !b.empty() && lower(a).compare(0, b.size(), lower(b)) == 0; }
 // Windows Security's "Controlled folder access" (ransomware protection): 1 = on, 2 = audit only, 0 = off.
 static DWORD controlledFolderAccess() {
@@ -357,6 +294,30 @@ static bool normalUserCanWrite(const wstring& path, bool dir) {
     }
     CloseHandle(limited);
     return ok;
+}
+
+// check2 fix: the Users group (any Windows language, by its well-known SID) may change files in this folder and below,
+// like the game's own folder outside Program Files. Windows passes the new entry down to the files already there.
+static wstring letUsersWrite(const wstring& dir) {
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    DWORD sl = sizeof sid;
+    if (!CreateWellKnownSid(WinBuiltinUsersSid, nullptr, sid, &sl)) return L"(no Users group)";
+    PACL old = nullptr, acl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    DWORD r = GetNamedSecurityInfoW(dir.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &old, nullptr, &sd);
+    if (r != ERROR_SUCCESS) return L"(" + errText(r) + L")";
+    EXPLICIT_ACCESSW ea = {};
+    ea.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
+    ea.grfAccessMode = GRANT_ACCESS;
+    ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+    ea.Trustee.ptstrName = (LPWSTR)sid;
+    r = SetEntriesInAclW(1, &ea, old, &acl);
+    if (r == ERROR_SUCCESS) r = SetNamedSecurityInfoW((LPWSTR)dir.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, acl, nullptr);
+    if (acl) LocalFree(acl);
+    if (sd) LocalFree(sd);
+    return r == ERROR_SUCCESS ? L"" : L"(" + errText(r) + L")";
 }
 
 static bool gpuIsNvidia() {
@@ -547,33 +508,15 @@ static vector<CheckItem> checkPc(const wstring& g) {
         for (wchar_t ch : g)
             if (ch > 127) { add(kInfo, L"Game folder has non-English letters in its path", L"Untested. If the mod doesn't load, try a library folder with plain letters."); break; }
     }
-    // ---- antivirus (check2)
+    // ---- antivirus (check2). No PowerShell or antivirus queries here on purpose: Windows Security treats a program that
+    // runs those as suspicious, and it removed Setup bd177 for it. A missing mod file (above) is the antivirus sign.
     {
-        std::string av = powershell(L"Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | ForEach-Object { 'BDVR|' + $_.displayName }", 15000);
-        vector<std::string> names;
-        for (auto& l : outLines(av)) if (l.compare(0, 5, "BDVR|") == 0 && l.size() > 5) names.push_back(l.substr(5));
-        wstring list;
-        bool other = false;
-        for (auto& n : names) {
-            list += (list.empty() ? L"" : L", ") + widen(n);
-            if (lower(widen(n)).find(L"defender") == wstring::npos) other = true;
-        }
-        if (!list.empty()) add(other ? kWarn : kInfo, L"Antivirus: " + list,
-                                other ? L"If the mod goes missing or the game won't start, allow the game's bin folder in this antivirus (it flags "
-                                        L"unsigned DLLs that load into games)."
-                                      : L"Windows Security is fine with the mod as a rule. If it ever removes it, Setup says so below.");
-        // What Windows Security removed from the game or Setup (its own history)
-        std::string hist = powershell(L"Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { ($_.Resources -join ' ') -match 'Blood Dragon|BloodDragonVR|fc3vr' } | "
-                                      L"ForEach-Object { 'BDVR|' + $_.InitialDetectionTime.ToString('d MMM yyyy') + ': ' + (($_.Resources | Select-Object -First 1) -replace '^file:_','') }", 20000);
-        vector<std::string> hits;
-        for (auto& l : outLines(hist)) if (l.compare(0, 5, "BDVR|") == 0) hits.push_back(l.substr(5));
-        for (size_t i = 0; i < hits.size() && i < 4; ++i)
-                add(kFix, L"Windows Security took a file: " + widen(hits[i]),
-                    L"Windows Security > Virus & threat protection > Protection history: open it, Actions > Allow (or Restore). Then run Install.");
         DWORD cfa = controlledFolderAccess();
         if (cfa == 1 && !cfaAllows(gameExe(g)))
             add(kFix, L"Controlled folder access is on, the game isn't allowed",
-                L"Windows Security blocks the game writing to Documents (its settings and saves). Setup can allow the game's exe only.", 5);
+                L"Windows Security blocks the game writing to Documents (its settings and saves). Windows Security > Virus & threat "
+                L"protection > Ransomware protection > Allow an app through Controlled folder access > Add an allowed app: pick "
+                L"bin\\fc3_blooddragon_d3d11.exe.");
         else if (cfa == 1) add(kOk, L"Controlled folder access: the game is allowed");
     }
     // ---- Steam overlay (check2): the per-game setting, and what was really loaded last run (below)
@@ -692,8 +635,7 @@ static void checkFlow(bool afterInstall) {
             if (c->fix == 3) { wantInstall = true; continue; }
             text.push_back(c->fix == 1 ? L"* NVIDIA Threaded optimization Off, for this game only"
                            : c->fix == 2 ? L"* Write the game's settings file, windowed"
-                           : c->fix == 4 ? L"* Let your Windows user change files in the game's bin folder"
-                                         : L"* Allow the game's exe in Controlled folder access");
+                                         : L"* Let your Windows user change files in the game's bin folder");
         }
         if (wantInstall) text.push_back(L"* The rest need Install (1 on the main menu): it redoes the patch, lock, shortcut and mod file.");
         if (text.size() == 1 || (text.size() == 2 && wantInstall)) {
@@ -708,20 +650,9 @@ static void checkFlow(bool afterInstall) {
                 wstring e = nv::setThreadedOptimizationOff();
                 res.push_back(e.empty() ? L"NVIDIA Threaded optimization: set Off for this game." : L"NVIDIA: " + e + L" Set it by hand (Setup tips).");
             } else if (f->fix == 4) {
-                // Users group (S-1-5-32-545, any Windows language): modify, inherited, on bin only
-                wchar_t sys[MAX_PATH];
-                GetSystemDirectoryW(sys, MAX_PATH);
-                const wstring b = binDir(g_game);
-                runCapture(L"\"" + wstring(sys) + L"\\icacls.exe\" \"" + b + L"\" /grant *S-1-5-32-545:(OI)(CI)M", 15000);
-                runCapture(L"\"" + wstring(sys) + L"\\icacls.exe\" \"" + b + L"\\*\" /grant *S-1-5-32-545:M /C", 30000);  // files already there
-                res.push_back(normalUserCanWrite(b, true) ? L"bin folder: your Windows user can now save the mod's settings and log."
-                                                          : L"bin folder: couldn't change its permissions.");
-            } else if (f->fix == 5) {
-                wstring exe = gameExe(g_game);
-                for (size_t q = 0; (q = exe.find(L'\'', q)) != wstring::npos; q += 2) exe.insert(q, 1, L'\'');  // PowerShell quoting
-                std::string o = powershell(L"Add-MpPreference -ControlledFolderAccessAllowedApplications '" + exe + L"'; 'ok'", 20000);
-                res.push_back(o.find("ok") != std::string::npos && cfaAllows(gameExe(g_game)) ? L"Controlled folder access: the game is allowed."
-                              : L"Controlled folder access: couldn't add it. Windows Security > Ransomware protection > Allow an app.");
+                wstring e = letUsersWrite(binDir(g_game));
+                res.push_back(e.empty() && normalUserCanWrite(binDir(g_game), true) ? L"bin folder: your Windows user can now save the mod's settings and log."
+                                                                                    : L"bin folder: couldn't change its permissions. " + e);
             } else if (f->fix == 2) {
                 wstring e = makeProfileIfNone(g_game);
                 res.push_back(e.empty() || e == L"there" ? L"Game settings file: written, windowed." : L"Game settings file: " + e);

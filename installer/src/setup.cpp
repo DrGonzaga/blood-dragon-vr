@@ -17,6 +17,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <tlhelp32.h>
+#include <aclapi.h>
 #include <string>
 #include <vector>
 #include <functional>
@@ -1038,18 +1039,9 @@ static void deleteSelfLater(const wstring& g) {
         DeleteFileW(setup.c_str());
         return;
     }
-    wchar_t sys[MAX_PATH];
-    GetSystemDirectoryW(sys, MAX_PATH);
-    wstring cmd = L"\"" + wstring(sys) + L"\\cmd.exe\" /c ping -n 3 127.0.0.1 >nul & del /f /q \"" + setup + L"\"";
-    STARTUPINFOW si = {sizeof(si)};
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi;
-    if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-    MoveFileExW(setup.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);  // in case the line above can't
+    // check2 (bd178): no hidden "cmd /c ping & del" helper any more (antivirus scores that self-delete trick as malware).
+    // Windows removes the copy at the next restart instead (only when uninstalling from the Apps list).
+    MoveFileExW(setup.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
 }
 
 // ---------------------------------------------------------------- text screen
