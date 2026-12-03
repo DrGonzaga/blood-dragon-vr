@@ -10,6 +10,8 @@ IDR_PICINDEX   RCDATA "../build/payload/pictures.txt"
 IDR_PROMPTS    RCDATA "../build/payload/bdvr-prompts.txt"
 IDR_XRLOADER   RCDATA "../build/payload/openxr_loader.dll"
 IDR_LANGINDEX  RCDATA "../build/payload/langs.txt"
+IDR_AIBRIEF    RCDATA "ai-briefing.txt"
+IDR_AIEXPERT   RCDATA "ai-expert.txt"
 #include "../build/pictures.rc"
 #include "../build/langs.rc"
 

@@ -172,7 +172,7 @@ Quickest start: run Setup and choose **Check my PC**. It checks most of the step
 5. NVIDIA cards: Threaded optimization Off for `fc3_blooddragon_d3d11.exe`. Check my PC can set it for you (or see Setup tips, NVIDIA CONTROL PANEL).
 6. Does the game start without the mod? Open `bin\fc3vr.ini` and under `[bd]` set `Engine=0` (flat picture, VR hooks off). If it still crashes, the cause is the game or the PC, not the mod: check overlays again, and in Steam or Ubisoft Connect verify the game files, then run Setup again. Set `Engine=1` afterwards.
 7. Steam copy stuck at the Ubisoft splash screen or "Game installation not found": run Setup and choose Repair Steam registration.
-8. Still stuck? Tell us. Run Setup and choose Make a problem report: it puts one text file on your desktop with your PC, headset runtime and the end of the log. Open [New issue](https://github.com/DrGonzaga/blood-dragon-vr/issues/new/choose), pick the bug report, and drag that file (and `bin\fc3vr.log`, zipped if it is big) into the form. A GitHub account is free.
+8. Still stuck? Run Setup and choose Get help. Ask an AI copies a short report you can paste into ChatGPT, Claude or Gemini (free accounts work); it knows these steps and reads your log for you. Or tell us: Problem report for GitHub puts one text file on your desktop with your PC, headset runtime, Windows' crash records and the end of the log (your Windows user name is taken out). Open [New issue](https://github.com/DrGonzaga/blood-dragon-vr/issues/new/choose), pick the bug report, and drag that file (and `bin\fc3vr.log`, zipped if it is big) into the form. A GitHub account is free.
 
 ### Playing offline (Ubisoft Connect)
 

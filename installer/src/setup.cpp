@@ -1620,12 +1620,15 @@ static void appendFile(std::string& out, const char* title, const wstring& p, si
     out += d;
     if (out.back() != '\n') out += "\r\n";
 }
+#include "diag.inc"
 #include "check.inc"
 
-static wstring makeReport(const wstring& g) {
+// assist1: brief = the short version for pasting into an AI chat (trimmed log, no settings file).
+static std::string trimmedLog(const wstring& p);
+static std::string reportText(const wstring& g, bool brief) {
     std::string r;
     auto line = [&](const std::string& k, const wstring& v) { r += k + ": " + narrow(v) + "\r\n"; };
-    r += "Blood Dragon VR problem report\r\n";
+    r += brief ? "Blood Dragon VR short report\r\n" : "Blood Dragon VR problem report\r\n";
     line("Setup", kBuild);
     line("Made", stamp());
     // Windows version (RtlGetVersion tells the truth; GetVersionEx doesn't)
@@ -1680,17 +1683,30 @@ static wstring makeReport(const wstring& g) {
             wstring b = modBuildOf(p);
             line(std::string("bin\\") + narrow(n), isOurDll(p) ? L"Blood Dragon VR, build " + (b.empty() ? L"?" : b) : L"ANOTHER MOD'S FILE");
         }
+        r += "\r\n===== Windows crash records for the game (last 30 days) =====\r\n" + crashText(crashRecords(g), g);
         appendFile(r, "install.ini", stateFile(g), 64 << 10);
         appendFile(r, "fc3vr-state.ini", binDir(g) + L"\\fc3vr-state.ini", 64 << 10);
-        appendFile(r, "fc3vr.ini", binDir(g) + L"\\fc3vr.ini", 512 << 10);
-        appendFile(r, "fc3vr.log", binDir(g) + L"\\fc3vr.log", 1536 << 10);
-        appendFile(r, "fc3vr.old.log (the run before, if the log was full)", binDir(g) + L"\\fc3vr.old.log", 256 << 10);
+        if (brief) {
+            r += "\r\n===== fc3vr.log, the important parts (" + narrow(binDir(g)) + "\\fc3vr.log) =====\r\n" + trimmedLog(binDir(g) + L"\\fc3vr.log");
+        } else {
+            appendFile(r, "fc3vr.ini", binDir(g) + L"\\fc3vr.ini", 512 << 10);
+            appendFile(r, "fc3vr.log", binDir(g) + L"\\fc3vr.log", 1536 << 10);
+            appendFile(r, "fc3vr.old.log (the run before, if the log was full)", binDir(g) + L"\\fc3vr.old.log", 256 << 10);
+        }
     }
     wchar_t la[MAX_PATH];
     if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) {
         wstring alt = wstring(la) + L"\\BloodDragonVR\\fc3vr.log";
-        if (fileExists(alt)) appendFile(r, "fc3vr.log in AppData (the game folder couldn't be written)", alt, 1024 << 10);
+        if (fileExists(alt)) {
+            if (brief) r += "\r\n===== fc3vr.log in AppData (the game folder couldn't be written), the important parts =====\r\n" + trimmedLog(alt);
+            else appendFile(r, "fc3vr.log in AppData (the game folder couldn't be written)", alt, 1024 << 10);
+        }
     }
+    return redact(r);  // assist1: no Windows user name or PC name in any report
+}
+
+static wstring makeReport(const wstring& g) {
+    std::string r = reportText(g, false);
     wchar_t desk[MAX_PATH];
     if (FAILED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk))) return {};
     wstring out = wstring(desk) + L"\\BloodDragonVR-report-" + stamp() + L".txt";
@@ -1706,11 +1722,13 @@ static void reportFlow() {
     }
     dialog(L"Problem report made", {
         L"It is on your desktop:", fileName(out), L"",
-        L"Attach it to your report on GitHub (drag it into the box). It holds your PC's details, the mod's settings and "
-        L"its log. Folder paths in it show your Windows user name: have a look before you post if that matters to you."},
+        L"Attach it to your report on GitHub (drag it into the box). It holds your PC's details, the mod's settings, "
+        L"its log and Windows' crash records for the game. Your Windows user name and PC name are replaced with <user> and <pc>."},
         {L"OK"}, kDlg, done);
     ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + out + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
 }
+
+#include "assist.inc"
 
 // harden1: Steam's first-run script tells Ubisoft's launcher where the Steam copy is. Installing and then
 // removing a Ubisoft Connect copy deletes those values, and the Steam copy then stops at the Ubisoft splash
@@ -1890,7 +1908,7 @@ static int interactive(bool uninstallOnly) {
         vector<wstring> items = {installed ? L"1  Update Blood Dragon VR" : L"1  Install Blood Dragon VR",
                                  L"2  Check my PC  (what's left to do)", L"3  Uninstall", L"4  Controls guide  (opens the PDF)",
                                  L"5  Setup tips  (NVIDIA, Ubisoft, starting up)",
-                                 L"6  Make a problem report  (for GitHub)", L"7  Repair Steam registration", L"8  Exit"};
+                                 L"6  Get help  (ask an AI, or a report for GitHub)", L"7  Repair Steam registration", L"8  Exit"};
         int c = menu(L"Main menu", items, sel, 12, 54, mainBackground);
         if (c < 0 || c == 7) break;
         sel = c;
@@ -1899,7 +1917,7 @@ static int interactive(bool uninstallOnly) {
         else if (c == 2) uninstallFlow(false);
         else if (c == 3) openPictures();
         else if (c == 4) viewTips();
-        else if (c == 5) reportFlow();
+        else if (c == 5) helpFlow();
         else if (c == 6) steamRepairFlow();
     }
     consoleDone();
