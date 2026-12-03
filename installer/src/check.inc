@@ -572,13 +572,26 @@ static vector<CheckItem> checkPc(const wstring& g) {
             if (gameRunning()) add(kInfo, L"Game: running now", L"Close it to see how the run went.");
             else if (!stage.empty() && stage != L"exited")
                 add(kFix, L"Last game run: ended during \"" + stage + L"\" (crash or forced close)",
-                    L"Go through Setup tips: WON'T START, STAYS FLAT OR CRASHES AT START-UP. Still crashing? Make a problem report.");
+                    L"Go through Setup tips: WON'T START, STAYS FLAT OR CRASHES AT START-UP. Still crashing? Use Get help on Setup's main menu.");
             else if (vr == L"1") add(kOk, L"Last game run: VR worked, closed normally");
-            else if (!vr.empty()) add(kFix, L"Last game run: VR didn't start", why.empty() ? L"See bin\\fc3vr.log, or make a problem report." : why);
+            else if (!vr.empty()) add(kFix, L"Last game run: VR didn't start", why.empty() ? L"See bin\\fc3vr.log, or use Get help on Setup's main menu." : why);
             else add(kOk, L"Last game run: closed normally" + (build.empty() ? wstring() : L" (" + build + L")"));
             if (!ovl.empty()) add(kWarn, L"Loaded into the game last time: " + ovl, L"Overlays hook the same graphics as the mod. Turn them off for this game if it crashes or stutters.");
             if (stateValue(st, L"steps", L"EarlySize") == L"crashed")
                 add(kInfo, L"Headset size check crashed once, now skipped", L"The mod uses the remembered size. Delete bin\\fc3vr-state.ini to try it again.");
+        }
+    }
+    // assist1: Windows' own crash records for the game (they catch crashes before the mod's log starts, or without the mod)
+    {
+        vector<CrashRecord> crashes = crashRecords(g);
+        if (crashes.empty()) add(kOk, L"Windows crash records: no game crashes in the last 30 days");
+        else {
+            wstring advice;
+            bool mine;
+            const wchar_t* what = matchCrash(crashes[0], g, &advice, &mine);
+            wstring count = crashes.size() > 1 ? L" (" + std::to_wstring(crashes.size()) + (crashes.size() >= 5 ? L"+" : L"") + L" in 30 days)" : L"";
+            add(what ? kFix : kWarn, L"Last game crash " + crashes[0].when.substr(0, 10) + count + L": " + (what ? wstring(what) : L"in " + crashes[0].module + L", code " + crashes[0].code),
+                advice + L" If that crash was before you fixed something, ignore it.");
         }
     }
     return out;
