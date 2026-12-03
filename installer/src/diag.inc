@@ -219,7 +219,7 @@ static const CrashPattern kCrashPatterns[] = {
     {L"nvspcap", L"", L"", L"the NVIDIA overlay / recorder", L"Turn the NVIDIA overlay off: Alt+Z > Settings, or the NVIDIA app's overlay switch."},
     {L"reshade", L"", L"", L"ReShade", L"Remove ReShade from the game's bin folder: it hooks the same graphics as the mod."},
     {L"uplay_overlay", L"", L"", L"the Ubisoft Connect overlay", L"Ubisoft Connect > Settings > General: untick the in-game overlay."},
-    {L"virtualdesktop", L"", L"", L"Virtual Desktop's OpenXR runtime (VDXR)", L"Restart Virtual Desktop on the PC and in the headset, and update it. If it keeps happening, try SteamVR as the OpenXR runtime."},
+    {L"virtualdesktop", L"", L"", L"Virtual Desktop's VR runtime", L"Restart Virtual Desktop on the PC and in the headset, and update it. If it keeps happening, try SteamVR as the OpenXR runtime."},
     {L"vrclient", L"", L"", L"SteamVR", L"Restart SteamVR and update it (2.17 or newer). Or try another OpenXR runtime."},
     {L"libovrrt32", L"", L"", L"the Meta / Oculus runtime", L"Restart the Meta Quest Link app, or use Virtual Desktop (VDXR) or SteamVR as the OpenXR runtime."},
     {L"openxr", L"", L"", L"the OpenXR runtime or loader", L"Restart your VR app (Virtual Desktop, SteamVR...) and update it, then run Install again so the mod's OpenXR loader is fresh."},

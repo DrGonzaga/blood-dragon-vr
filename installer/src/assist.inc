@@ -6,7 +6,9 @@
 // Nothing is sent anywhere by Setup: the player pastes the text themselves. Reports have the user and PC name removed.
 // Included by setup.cpp after reportFlow.
 
-// The log's important parts: its start (build, PC, headset), lines that mention a problem, and its end (the last run).
+// The log's important parts, from the LAST game run only (the log keeps earlier runs too): its start (build, PC,
+// headset), the lines that mention a problem (repeats folded: numbers and addresses don't count as different), and
+// its end (how the run went).
 static std::string trimmedLog(const wstring& p) {
     std::string d;
     if (!readFile(p, d)) return "(not there)\r\n";
@@ -21,24 +23,42 @@ static std::string trimmedLog(const wstring& p) {
         lines.push_back(l);
         s = e + 1;
     }
-    const size_t kHead = 40, kTail = 200, kMid = 60;
+    // each run starts with "fc3vr phase6 <build> loaded as ..."
+    size_t first = 0;
+    int runs = 0;
+    for (size_t i = 0; i < lines.size(); i++)
+        if (lines[i].find("fc3vr phase6 ") != std::string::npos && lines[i].find(" loaded as ") != std::string::npos) first = i, runs++;
     std::string r;
     auto add = [&](const std::string& l) { r += l + "\r\n"; };
-    if (lines.size() <= kHead + kTail + 20) {
-        for (auto& l : lines) add(l);
+    if (runs > 1) add("(" + std::to_string(runs - 1) + " earlier game run(s), " + std::to_string(first) + " lines, left out: this is the last run)");
+    const size_t kHead = 60, kTail = 150, kMid = 40;
+    size_t n = lines.size() - first;
+    if (n <= kHead + kTail + 20) {
+        for (size_t i = first; i < lines.size(); i++) add(lines[i]);
     } else {
-        for (size_t i = 0; i < kHead; i++) add(lines[i]);
+        for (size_t i = first; i < first + kHead; i++) add(lines[i]);
         static const char* kWords[] = {"fail", "error", "crash", "can't", "cannot", "not found", "missing", "warn", "blocked",
-                                       "overlay", "exception", "another mod", "not patched", "disabled", "off:"};
-        vector<size_t> mid;
-        for (size_t i = kHead; i < lines.size() - kTail && mid.size() < kMid; i++) {
+                                       "exception", "another mod", "not patched", "disabled", "did not answer", "doesn't match"};
+        vector<std::string> mid, seen;
+        size_t matched = 0;
+        for (size_t i = first + kHead; i < lines.size() - kTail; i++) {
             std::string l = lines[i];
             for (auto& c : l) c = (char)tolower((unsigned char)c);
-            for (auto w : kWords) if (l.find(w) != std::string::npos) { mid.push_back(i); break; }
+            bool hit = false;
+            for (auto w : kWords) if (l.find(w) != std::string::npos) { hit = true; break; }
+            if (!hit) continue;
+            matched++;
+            // the same message again (only numbers or addresses differ): keep the first
+            size_t t = l.find("] ");
+            std::string key = t == std::string::npos ? l : l.substr(t + 2);
+            for (auto& c : key) if (isxdigit((unsigned char)c)) c = '#';
+            if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+            seen.push_back(key);
+            if (mid.size() < kMid) mid.push_back(lines[i]);
         }
-        add("... (" + std::to_string(lines.size() - kHead - kTail) + " lines in the middle left out; " + std::to_string(mid.size()) +
-            " that mention a problem follow) ...");
-        for (size_t i : mid) add(lines[i]);
+        add("... (" + std::to_string(n - kHead - kTail) + " lines in the middle left out; " + std::to_string(matched) +
+            " mention a problem, " + std::to_string(mid.size()) + " different ones follow) ...");
+        for (auto& l : mid) add(l);
         add("... (the end of the log) ...");
         for (size_t i = lines.size() - kTail; i < lines.size(); i++) add(lines[i]);
     }
