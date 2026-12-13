@@ -54,24 +54,26 @@
 [Loot] = B
 [Heal] = Y
 [TakeDown] = WCIŚNIJ P-GAŁKĘ LUB ZAMACH
-[KnifeThrow] =
-[PistolMarksman] =
+[KnifeThrow] = RT ; game: pad RT
+[PistolMarksman] = LT ; game: pad LT
 ; guns
 [Fire] = RT
 [Shoot] = RT
 [Reload] = B
 [IronSight] = LT
 [SteadyAim] = LT
-[HoldBreath] =
+[HoldBreath] = LT ; game: pad L-stick click; as [SteadyAim]
 [SniperZoom] = A / X
 [SwitchWeapon] = Y
 [Previousweapon] = Y
 [GadgetWheel] = OBRÓĆ LEWY NADGARSTEK W GÓRĘ
-[HoldWeaponInv] =
+[HoldWeaponInv] = OBRÓĆ LEWY NADGARSTEK W GÓRĘ ; game: pad LB, as [GadgetWheel]
+; drawn by the game itself, not in a text (bd183 and later):
+[WeaponSwap] = B ; pick up / swap a weapon ("HOLD B BOW"); game: pad X
 [WeaponWheelSelect] =
 ; throwing and explosives
 [Throw] = X
-[PinPull] =
+[PinPull] = RT ; game: pad RB, but RT in VR (DrGonzaga 13 Dec)
 [ThrowRock] = P-GAŁKA W GÓRĘ
 [ThrowLure] = X + Y
 [PlaceIED] = LT
@@ -81,32 +83,35 @@
 [Camera] = LEWA DŁOŃ DO GŁOWY + TRZYMAJ GRIP
 [ZoomIn] = RT
 [ZoomOut] = LT
+; cyber-eye overlay, drawn by the game itself (bd183 and later). [HUD_Name] = a name used only there
+[TakePicture] = P GRIP ; game: pad RB (untested)
+[HUD_EquipCamera] = PUŚĆ L GRIP ; turn the cyber-eye off
 ; ziplines and vehicles
 [ZipAttach] = A
-[ZipDetach] = B
+[ZipDetach] = A ; game: pad A
 [HoldEnterExit] = B
 [LeaveVehicle] = B
 [SwitchSeats] = B
 [Accelerate] = RT
 [Brake] = LT
 [Steer] = L-GAŁKA
-[HandBrake] =
-[Radio] =
-[NextSong] =
+[HandBrake] = A ; game handbrake = pad A
+[Radio] = L PODPÓRKA KCIUKA ; game: D-pad up (vehicle table)
+[NextSong] = P-GAŁKA W GÓRĘ ; game: D-pad right
 ; map and menus
 [WorldMap] = L MENU
 [MoveMap] = L-GAŁKA
-[MapWaypoint] = B
-[MapLegend] =
+[MapWaypoint] = X ; game: pad X; in game menus Touch X = pad X
+[MapLegend] = Y ; game: pad Y
 [ZoomInWorldMap] = RT
 [ZoomOutWorldMap] = LT
 [ZoomInOutWorldMap] = RT / LT
 [Accept] = A
 [Start] = L GRIP + MENU
-[StartFlash] = MENU
-[ContextualPopupOpen] =
-[TabRight] =
-[NewsFeed] =
+[StartFlash] = L GRIP + MENU ; game: pad Start
+[ContextualPopupOpen] = L GRIP + MENU ; game: pad Start
+[TabRight] = P GRIP ; game: pad RB (menu)
+[NewsFeed] = X ; game: pad X (menu)
 [MenuUp] = L-GAŁKA W GÓRĘ
 [MenuDown] = L-GAŁKA W DÓŁ
 

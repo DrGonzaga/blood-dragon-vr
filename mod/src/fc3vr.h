@@ -170,6 +170,9 @@ void XrGetLastPose(float q[4], float p[3]);
 void XrSetSubmitPose(const float q[4], const float p[3]);
 // Stereo: the frame about to be submitted was rendered for this eye (0 left, 1 right) from head pose q, p.
 void XrSetSubmitEye(int eye, const float q[4], const float p[3]);
+// mroom1 (FC3 lefty1): left-handed: the mod works in a mirrored room with the hands swapped (xr.cpp); [vr] LeftHanded
+bool XrLefty();
+void XrSetLefty(bool on);
 
 // Engine camera hook: adds the head rotation to the game's render camera itself.
 bool EngineInstall();                       // once, after the game is up
@@ -211,9 +214,15 @@ void InputShipDefaults();
 bool InputTokenLabel(const wchar_t *tok, int n, wchar_t *out, int outn);  // prompts.cpp
 void PromptsRefresh();        // the input that throws the wrist grenade (kIn index)
 int *InputZoomBtn(int which);  // 0 in, 1 out: 0 A, 1 B, 2 X, 3 Y
-bool *VrLeftHanded();
-void GunAttachAxesW(float out[9]);  // lefty2: the gun's right / forward / up (world), last HandFrame
-bool *HandsMirrorArms();  // lefty2: [vr] LeftHandedMirrorArms  // lefty1 (xr.cpp): [vr] LeftHanded: the controllers swap roles (gun on the left)
+// mroom1 (lefty.cpp): the words, left-handed
+extern volatile bool g_leftyTextHold;  // the ImGui hand-word filter is held off while true
+inline float LeftySign() { return XrLefty() ? -1.f : 1.f; }
+const char *LeftyText(const char *s);   // hand words turned round when left-handed ("left grip" -> "right grip"); ring buffer: use at once
+const char *LeftyBtn(const char *s);    // a Quest control's name with the face buttons turned round (A <-> X, B <-> Y)
+const char *LeftyShort(const char *s);  // LeftyText for a name too short for the ImGui filter (under 4 bytes)
+const char *LeftyPre(const char *s);    // LeftyText for a name of something not mirrored (the filter turns it back)
+int LeftyLang(const wchar_t *file);     // the prompts file's language (prompts.cpp)
+int LeftyPromptSwap(int lang, const wchar_t *s, int n, wchar_t *out, int cap);  // a training prompt's hand words, -1 = unchanged
 // comfort1 (comfort.cpp): comfort vignette, darkens the edges of view while moving / turning
 struct ComfortCfg { bool on; float strength, size, fadeIn, fadeOut; int mode; float colour[3]; bool preview; };
 ComfortCfg *Comfort();
@@ -333,6 +342,7 @@ int HandsPose(int slot, int op);  // slot 0 C4, 1 pistol; op 0 query, 1 capture 
 bool *HandsPoseUse(int slot);
 bool HandsC4RelearnDue();   // c4learn2
 void HandsC4Mirror(bool m); // c4mirror1
+void HandsMirror(const float *pt, const float *nrm);  // mroom1: the mirror plane for this frame (nullptr = right-handed)
 void HandsPoseIn(int slot, float seconds);  // capture2
 float HandsPoseLeft(int slot);
 float HandsBuzz();
@@ -391,6 +401,7 @@ bool BowStringDriving();
 void BowStringGame(BYTE *strategy, float amount);       // bow.cpp, after the game's bow update
 bool BowStringGeo(float *k, float *pull);               // input thread: draw 0..1 and pull (m) from the string's path
 void BowStringFrame(BYTE *bowEnt, const float *M, const float *rightHand, const float *RF, const float *leftHand, float scale);  // gunattach
+void BowStringRest(int kind, float loc[9], float off[3]);  // onearrow1: an arrow model's rest on the bow (0 the bow's own, 1 a hand arrow)
 bool BowStringArrow(int kind, float loc[9], float off[3]);  // gunattach: true = arrow goes on our string
 DWORD BowClockMs();
 DWORD BowNockMs();
@@ -415,7 +426,6 @@ float *BowDropAmount();  // bow4p: bow pitch-down after the shot (degrees)
 float BowDropNow();
 bool *BowPreview();       // bow6p: bow left / arrow right while the debug menu is open
 float *BowHandPose();     // bow6p: bow in the left hand: right, up, forward (m), pitch, yaw, roll (deg)
-float *BowArrowPoseFirst();  // arrowsets1: the same for the bow's own first arrow
 int GunAttachArrowKind();    // arrowsets1: the arrow carried in the hand now: 0 none, 1 the first arrow, 2 a later one
 float *BowArrowPose();    // bow6p: arrow in the right hand, same order
 bool *BowHandPoseSet();
@@ -423,6 +433,7 @@ float *BowNockAhead();  // bow7p: nocked arrow moved along itself (m)
 bool *BowPreviewNocked();  // bow7p
 float *BowNockHands();     // bow12p
 float *BowUnnockAngle();   // unnock1: deg, 0 = never
+bool InputSprinting();  // sightfollow2: the game is sprinting
 DWORD InputPadXTime();  // reloadglass1: when the game's X was last pressed (0 never)
 bool BowCancelTap();       // unnock9: input.cpp holds the game's reload (pad X) to cancel a draw
 bool *BowUnnockCancel();   // unnock2: un-nocking may call off a draw the game has started
@@ -446,7 +457,6 @@ bool BowAimFix(float C[9]);              // aimfix1: the local turn aim = bow fr
 float BowDipCurve();  // bow15p
 float *BowDipDown();
 float *BowDipForward();
-float *BowFirstArrowShift();
 float *BowNockPoint();        // bow7p: how far the hand has drawn since the nock (m)      // gunattach: current drop (degrees)  // bow4p: arrow model length (its origin is the tip)
 float *TwoHandReach();
 float *TwoHandGunReachSetting();  // grabreach1: per gun reach to the side (m), -1 = the gun's default
@@ -459,7 +469,10 @@ struct EngineView {
 };
 bool EngineLastView(EngineView *v);  // the view drawn last (laser.cpp)
 // scope1: scoped aiming (engine.cpp) and the scope lens (scope.cpp)
-bool EngineScoped();          // the game is zoomed (scoped gun aimed)
+bool EngineScoped();
+bool *EngineScopeThroughReload();
+bool EngineReloadNow();  // rlscope1 / sightfollow2: a reload is likely playing (X or an empty magazine in the last 3 s)
+bool GunAttachSightFollow(float A[9], float b[3]);  // sightfollow2: the sight window's move (controller frame), false = none  // rlscope1: [aim] ScopeThroughReload          // the game is zoomed (scoped gun aimed)
 bool EngineScopeEyeActive();
 bool InputWheelHeld();  // weapon wheel (left grip) held
 bool InputAimHeld();  // scope9: left trigger (the game's aim) held  // the right eye is the scope view now
@@ -605,6 +618,7 @@ float *EngineRoomStart();  // room2: how far the head gets from the body before 
 // body1 (body.cpp): hide the player's own body draws
 void BodyHookContext(ID3D11DeviceContext *ctx);
 void BodyPresent(bool in);
+void BodyLeftyBoost();  // mroom1: sample more draws for a while (the held thing changed)
 void BodyTick();
 const char *BodyStatus(int *left);
 int BodyPhase();
@@ -707,6 +721,7 @@ bool HudPanelCentre(int e, float c[3]);  // ammo2: its centre (recentred XR fram
 void AmmoLoad();
 void AmmoSave();
 void AmmoGameTick(unsigned char *pawn);
+DWORD AmmoEmptyTime();  // rlscope1: when the magazine last ran dry (0 never)
 void AmmoDraw(IDXGISwapChain *sc);
 bool AmmoShowing();
 int StereoEyeNow();       // onehud1 (stereo.cpp)
@@ -790,8 +805,6 @@ bool *GunAttachScopeShowGun();       // scopegun2: [aim] ScopeShowGun
 BYTE *GunAttachPlayer();  // car4: the player entity, or null before the gun parent is found
 float *GunAttachOffset();
 float *GunAttachAngle();
-void GunAttachLeftFromRight();  // lefty3
-bool GunAttachLeftValues();
 void GunAttachRelearn();  // learn the gun's turn again from the game's own pose   // pitch, yaw, roll (degrees)
 float *GunAttachCamera();  // camera offset right, up, forward (m)
 void GunAttachLoad();

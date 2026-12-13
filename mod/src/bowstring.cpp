@@ -597,6 +597,24 @@ bool BowStringHandRestKnown() {
     }
     return g_handRestOk;
 }
+// onearrow1 (FC3 4 Dec, DrGonzaga: "set up one arrow and have them all align reliably"; BD bd180). RE (FC3 FUN_116d0560 /
+// FUN_116cf280; BD's children update 0x102da9a9 is the same code): the game places every attached object as (its link's
+// fixed local matrix, link+0x80) x (its parent's bone, link+0x40). The bow's own arrow hangs off the bow's arrow bone, a
+// hand arrow off the player's hand bone: two fixed mounts of the same arrow, so their two rest poses on the bow say exactly
+// how one model sits against the other. Defaults = FC3's logged values; Blood Dragon's logs show the same places
+// (the bow's own arrow (0.634 -0.011 0.030), a hand arrow (-0.285 -0.117 -0.050)). Replaced by this session's own once
+// the game shows them.
+static float g_kidRest[12] = {0.0740f, -0.1098f, -0.9912f, 0.9895f, 0.1320f, 0.0592f, 0.1243f, -0.9851f, 0.1186f, 0.634f, -0.011f, 0.030f};
+static float g_handRest[12] = {0.99000f, 0.13638f, 0.03601f, -0.11916f, 0.94526f, -0.30378f, -0.07547f, 0.29645f, 0.95206f, -0.28494f, -0.11726f, -0.04973f};
+// kind 0 = the bow's own arrow, 1 = a hand arrow: its rest on the bow (turn rows made unit length, place).
+void BowStringRest(int kind, float loc[9], float off[3]) {
+    const float *r = kind ? g_handRest : g_kidRest;
+    for (int i = 0; i < 3; ++i) {
+        float l = sqrtf(Dot3(r + 3 * i, r + 3 * i));
+        for (int k = 0; k < 3; ++k) loc[3 * i + k] = l > 1e-4f ? r[3 * i + k] / l : (i == k ? 1.0f : 0.0f);
+    }
+    memcpy(off, r + 9, 12);
+}
 bool BowStringArrow(int kind, float loc[9], float off[3]) {
     if (!g_hooked || !g_on || kind < 0 || kind > 1 || !g_tabOk) return false;
     auto &s = g_arrowRest;
@@ -639,7 +657,9 @@ bool BowStringArrow(int kind, float loc[9], float off[3]) {
                 bool first = !a.ok || MaxDiff(loc, a.loc, 9) > 0.02f || MaxDiff(off, a.off, 3) > 0.01f;
                 memcpy(a.loc, loc, 36), memcpy(a.off, off, 12), a.ok = true;
                 if (kind == 1) g_handRestOk = g_handRestLoaded = true;
-                if (first) Log("bowstring: %s arrow rests on the bow at (%.3f %.3f %.3f)", kind ? "hand" : "the bow's own", off[0], off[1], off[2]);
+                if (first)
+                    Log("bowstring: %s arrow rests on the bow at (%.3f %.3f %.3f), rows [%.4f %.4f %.4f] [%.4f %.4f %.4f] [%.4f %.4f %.4f]",
+                        kind ? "hand" : "the bow's own", off[0], off[1], off[2], loc[0], loc[1], loc[2], loc[3], loc[4], loc[5], loc[6], loc[7], loc[8]);
                 if (first && kind == 1) {
                     wchar_t path[MAX_PATH], b[400];
                     IniPath(path);
@@ -652,6 +672,8 @@ bool BowStringArrow(int kind, float loc[9], float off[3]) {
     } else {
         a.still = 0;
     }
+    if (kind == 0 && a.ok) memcpy(g_kidRest, a.loc, 36), memcpy(g_kidRest + 9, a.off, 12);  // onearrow1
+    if (kind == 1 && a.ok) memcpy(g_handRest, a.loc, 36), memcpy(g_handRest + 9, a.off, 12);
     if (g_mode != 2 || BowArrowMode() != 3 || !a.ok) return false;
     float dl[3];
     if (!NockDelta(g_dVis, dl)) return false;

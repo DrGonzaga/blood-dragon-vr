@@ -67,8 +67,12 @@ int AmmoSpareNow() { return GetTickCount() - g_readT < 500 ? (int)g_res : -1; }
 bool AmmoShowing() { return g_bloodDragon && g_own && AmmoClipNow() >= 0; }
 
 // Game thread, once a frame, with the player's CPawn component (holster.cpp HolsterGameTick).
+// rlscope1 (bd180): when the magazine last ran dry (the game then reloads by itself), for the scope kept through a reload.
+static volatile DWORD g_emptyT;
+DWORD AmmoEmptyTime() { return g_emptyT; }
 void AmmoGameTick(BYTE *pawn) {
-    if (!g_bloodDragon || !g_own) return;
+    // rlscope1: also read while scoped (the magazine running dry starts a reload), with our own numbers off
+    if (!g_bloodDragon || (!g_own && !EngineScoped())) return;
     static BYTE *s_mod;
     static BYTE *s_lastW;
     static DWORD s_resT;
@@ -96,7 +100,7 @@ void AmmoGameTick(BYTE *pawn) {
         P = *(BYTE **)(c + 0x64);
         if (Bad(P + 0x184, 12)) P = nullptr;
     } while (0);
-    if (clip >= 0 && P && *(BYTE *)(P + 0x18c)) {
+    if (g_own && clip >= 0 && P && *(BYTE *)(P + 0x18c)) {  // rlscope1: the spare count only for our own numbers
         res = g_res;
         if (W != s_lastW || now - s_resT > 200) {  // the walk over the carried items, five times a second
             s_resT = now;
@@ -120,6 +124,12 @@ void AmmoGameTick(BYTE *pawn) {
                     P ? (unsigned long)*(DWORD *)(P + 0x184) : 0ul, P && *(BYTE *)(P + 0x18c) ? "draws on carried ammo" : "no carried ammo");
             else Log("ammo: nothing with rounds in hand; the game's own ammo picture shows");
         }
+    }
+    {   // rlscope1: the magazine just ran dry
+        static LONG s_was = -1;
+        static BYTE *s_wasW;
+        if (clip == 0 && s_was > 0 && W == s_wasW) g_emptyT = now | 1;
+        s_was = clip, s_wasW = W;
     }
     InterlockedExchange(&g_res, res);
     InterlockedExchange(&g_clip, clip);

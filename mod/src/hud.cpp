@@ -665,6 +665,9 @@ static bool PanelCorners(const HudPanelCfg &g, float out[4][4], float *seen, boo
         Norm3(r);
         Cross3(r, f, u);
     }
+    // mroom1 (FC3 lefty1): left-handed, the panel sits at its mirrored place (right), but its picture (text, the map of the
+    // real world) must not be a mirror image: its right is turned round.
+    if (XrLefty()) r[0] = -r[0], r[1] = -r[1], r[2] = -r[2];
     if (cOut) memcpy(cOut, c, 12);
     float w = g.size;
     float h = w * ((g.rect[3] - g.rect[1]) * g_h) / ((g.rect[2] - g.rect[0]) * g_w + 1e-6f);
@@ -776,7 +779,8 @@ void HudDraw(IDXGISwapChain *sc) {
             bool ok = true;
             for (int k = 0; k < 4 && ok; ++k) {
                 float sx = (k & 1) ? 0.5f : -0.5f, sy = (k & 2) ? -0.5f : 0.5f, q[3], p[3];
-                for (int i = 0; i < 3; ++i) q[i] = (s_c[i] + s_r[i] * sx * w + (i == 1 ? sy * h : 0)) / v.scale;
+                const float ms = XrLefty() ? -1.f : 1.f;  // mroom1: the screen's picture the right way round, left-handed
+                for (int i = 0; i < 3; ++i) q[i] = (s_c[i] + ms * s_r[i] * sx * w + (i == 1 ? sy * h : 0)) / v.scale;
                 for (int i = 0; i < 3; ++i) p[i] = v.base[i] + fr[i] * q[0] + wu[i] * q[1] - ff[i] * q[2] - v.pos[i];
                 float z = Dot3(p, v.fwd);
                 if (z < 0.05f) ok = false;

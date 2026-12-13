@@ -168,6 +168,19 @@ static vector<Pic> pictures() {
     }
     return out;
 }
+// promptsup1 (v0.75): prompt files exactly as an earlier release shipped them were never edited by the player, so
+// "Keep my current settings" updates them instead of keeping old button names. FNV-1a of each shipped file.
+static bool shippedPromptFile(const std::string& b) {
+    static const unsigned kOld[] = {
+        0x6a837a8eu, 0xd5f1044fu,                            // bdvr-prompts.txt v0.70/v0.71, v0.72-v0.74
+        0x3f40285au, 0x9fca8310u, 0x6b80284eu, 0xd82d3965u,  // French, German, Italian, Polish (v0.73/v0.74)
+        0xb2d8a2edu, 0xb549f70du};                           // Russian, Spanish (v0.73/v0.74)
+    unsigned h = 0x811c9dc5u;
+    for (unsigned char c : b) h = (h ^ c) * 0x01000193u;
+    for (unsigned o : kOld) if (o == h) return true;
+    return false;
+}
+
 // lang1 (bd168): the per-language prompt files (bin\bdvr-prompts-<Language>.txt), listed in IDR_LANGINDEX, file i = IDR_LANG0 + i.
 static vector<Pic> langFiles() {
     vector<Pic> out;
@@ -738,12 +751,13 @@ static wstring doInstall(const wstring& g, const InstallOptions& o, const Step& 
     {
         // prompts1: like fc3vr.ini, a player's own edited copy is kept when "Keep my current settings" is ticked
         // (the new one goes beside it in BloodDragonVR); otherwise theirs is backed up first.
-        std::string pr = resourceString(IDR_PROMPTS), have;
+        std::string pr = resourceString(IDR_PROMPTS), have, lastDefault;
         const wstring dst = bin + L"\\" + kPromptsName;
+        readFile(mod + L"\\bdvr-prompts.default.txt", lastDefault);
         writeFile(mod + L"\\bdvr-prompts.default.txt", pr.data(), pr.size(), nullptr);
         if (readFile(dst, have) && have == pr) {
             ui.end(true, L"up to date");
-        } else if (!have.empty() && o.keepIni) {
+        } else if (!have.empty() && o.keepIni && have != lastDefault && !shippedPromptFile(have)) {
             ui.end(true, L"kept yours (new one in BloodDragonVR\\bdvr-prompts.default.txt)");
         } else {
             if (!have.empty()) CopyFileW(dst.c_str(), (bak + L"\\bdvr-prompts-" + stamp() + L".txt").c_str(), TRUE);
@@ -760,7 +774,7 @@ static wstring doInstall(const wstring& g, const InstallOptions& o, const Step& 
                 const wstring dst = bin + L"\\" + f.name;
                 std::string have, want((const char*)f.data, f.n);
                 if (readFile(dst, have) && have == want) continue;
-                if (!have.empty() && o.keepIni) { kept++; continue; }
+                if (!have.empty() && o.keepIni && !shippedPromptFile(have)) { kept++; continue; }
                 if (!have.empty()) CopyFileW(dst.c_str(), (bak + L"\\" + f.name.substr(0, f.name.size() - 4) + L"-" + stamp() + L".txt").c_str(), TRUE);
                 writeFile(dst, f.data, f.n, nullptr);
             }
@@ -1712,6 +1726,65 @@ static void reportFlow() {
     ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + out + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
 }
 
+// aihelp1: a ready-made question for an AI assistant (ChatGPT, Claude, Copilot...), copied to the clipboard
+// with plain Win32 clipboard calls. The same text is in tips.txt and the README.
+static const wchar_t* kAiPrompt =
+    L"I'm trying to get the Blood Dragon VR mod working on my Windows PC. It's a free VR mod for the game Far Cry 3 Blood Dragon: https://github.com/DrGonzaga/blood-dragon-vr\r\n"
+    L"I'm not a technical person, so please keep it simple.\r\n"
+    L"\r\n"
+    L"What happens: [the game won't start / it starts but stays flat on the monitor / it crashes at start-up / something else: describe it]\r\n"
+    L"My headset: [e.g. Quest 3], connected with [e.g. Virtual Desktop / Quest Link / SteamVR]\r\n"
+    L"My copy of the game is on: [Steam / Ubisoft Connect]\r\n"
+    L"I've attached my problem report (Setup > Make a problem report puts it on my desktop) and any screenshots of error messages.\r\n"
+    L"\r\n"
+    L"Please:\r\n"
+    L"1. Read my report and the mod's troubleshooting steps here: https://github.com/DrGonzaga/blood-dragon-vr#wont-start-stays-flat-or-crashes-at-start-up. Then tell me the most likely cause in one or two sentences.\r\n"
+    L"2. Walk me through the fix one step at a time: exactly where to click and what to type. Wait for me to say \"done\" or send a screenshot before giving the next step.\r\n"
+    L"3. Use the mod's own Setup first (Check my PC, Install, Repair Steam registration) before any manual change.\r\n"
+    L"4. Keep my PC safe. Don't have me turn off my antivirus, Windows Security or the firewall altogether; only allow the one Blood Dragon VR file if it was blocked. Only download the mod from its GitHub Releases page. Don't give me scripts or commands to paste. For every change, tell me how to undo it.\r\n"
+    L"5. If we can't fix it, help me write a short bug report for https://github.com/DrGonzaga/blood-dragon-vr/issues/new/choose with my problem report attached.";
+
+static bool copyToClipboard(const wstring& t) {
+    if (!OpenClipboard(nullptr)) return false;
+    bool ok = false;
+    EmptyClipboard();
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (t.size() + 1) * sizeof(wchar_t));
+    if (h) {
+        if (void* p = GlobalLock(h)) {
+            memcpy(p, t.c_str(), (t.size() + 1) * sizeof(wchar_t));
+            GlobalUnlock(h);
+            ok = SetClipboardData(CF_UNICODETEXT, h) != nullptr;
+        }
+        if (!ok) GlobalFree(h);
+    }
+    CloseClipboard();
+    return ok;
+}
+
+static void aiHelpFlow() {
+    auto done = [] { frame(L"Enter = Continue"); };
+    int c = dialog(L"Ask an AI for help", {
+        L"Setup can copy a ready-made question for an AI assistant (ChatGPT, Claude, Copilot, Gemini...). It tells "
+        L"the assistant about the mod, points it to our troubleshooting steps and asks it to go one simple step at a "
+        L"time and keep your PC safe.", L"",
+        L"Tip: make a problem report first (main menu 6) so you can attach it."},
+        {L"Copy question", L"Back"}, kDlg, done);
+    if (c != 0) return;
+    if (!copyToClipboard(kAiPrompt)) {
+        dialog(L"Not copied", {L"Windows didn't let Setup use the clipboard. The same question is in Setup tips, "
+                               L"under ASK AN AI FOR HELP, and in the README on GitHub."}, {L"OK"}, kErr, done);
+        return;
+    }
+    dialog(L"Question copied", {
+        L"1. Open your AI assistant in a web browser or its app.",
+        L"2. Paste (Ctrl+V) into the message box.",
+        L"3. Fill in the parts in [square brackets]: what happens, your headset, Steam or Ubisoft Connect.",
+        L"4. Attach the problem report from your desktop (main menu 6 makes it), and any screenshots.",
+        L"5. Send, then do one step at a time.", L"",
+        L"AI assistants can be wrong. Never turn off your antivirus completely or paste commands it gives you."},
+        {L"OK"}, kDlg, done);
+}
+
 // harden1: Steam's first-run script tells Ubisoft's launcher where the Steam copy is. Installing and then
 // removing a Ubisoft Connect copy deletes those values, and the Steam copy then stops at the Ubisoft splash
 // ("Game installation not found"). These are the values Steam's script writes, for the chosen Steam copy.
@@ -1890,9 +1963,10 @@ static int interactive(bool uninstallOnly) {
         vector<wstring> items = {installed ? L"1  Update Blood Dragon VR" : L"1  Install Blood Dragon VR",
                                  L"2  Check my PC  (what's left to do)", L"3  Uninstall", L"4  Controls guide  (opens the PDF)",
                                  L"5  Setup tips  (NVIDIA, Ubisoft, starting up)",
-                                 L"6  Make a problem report  (for GitHub)", L"7  Repair Steam registration", L"8  Exit"};
-        int c = menu(L"Main menu", items, sel, 12, 54, mainBackground);
-        if (c < 0 || c == 7) break;
+                                 L"6  Make a problem report  (for GitHub)", L"7  Ask an AI for help  (copies a question)",
+                                 L"8  Repair Steam registration", L"9  Exit"};
+        int c = menu(L"Main menu", items, sel, 11, 54, mainBackground);
+        if (c < 0 || c == 8) break;
         sel = c;
         if (c == 0) installFlow();
         else if (c == 1) checkFlow(false);
@@ -1900,7 +1974,8 @@ static int interactive(bool uninstallOnly) {
         else if (c == 3) openPictures();
         else if (c == 4) viewTips();
         else if (c == 5) reportFlow();
-        else if (c == 6) steamRepairFlow();
+        else if (c == 6) aiHelpFlow();
+        else if (c == 7) steamRepairFlow();
     }
     consoleDone();
     return 0;

@@ -252,7 +252,7 @@ void LoadSettings() {
     *BowNockTick() = LoadF(L"twohand", L"BowNockTick", 0.8f);
     *BowDipDown() = LoadF(L"twohand", L"BowDipDown", 0.03f);  // bow15p
     *BowDipForward() = LoadF(L"twohand", L"BowDipForward", 0.03f);
-    *BowFirstArrowShift() = LoadF(L"twohand", L"FirstArrowShift", 0.65f);
+    // onearrow1 (bd180): [twohand] FirstArrowShift and FirstGrip* are no longer used (one setting for every arrow)
     BowNockPoint()[0] = LoadF(L"twohand", L"NockPointRight", 0);
     BowNockPoint()[1] = LoadF(L"twohand", L"NockPointUp", 0);
     BowNockPoint()[2] = LoadF(L"twohand", L"NockPointForward", 0);
@@ -263,8 +263,6 @@ void LoadSettings() {
         for (int i = 0; i < 6; ++i) {
             if (*BowHandPoseSet()) BowHandPose()[i] = LoadF(L"twohand", kB[i], 0);
             BowArrowPose()[i] = LoadF(L"twohand", kA[i], 0);
-            static const wchar_t *const kF[6] = {L"FirstGripRight", L"FirstGripUp", L"FirstGripForward", L"FirstGripPitch", L"FirstGripYaw", L"FirstGripRoll"};
-            BowArrowPoseFirst()[i] = LoadF(L"twohand", kF[i], BowArrowPose()[i]);  // arrowsets1: starts as the shared values were
         }
     }
     *LaserOpacity() = LoadF(L"aim", L"BeamOpacity", 0.75f);
@@ -325,6 +323,7 @@ void LoadSettings() {
     *EngineScopeOn() = LoadF(L"aim", L"ScopeEye", 1) != 0;
     *EngineScopePip() = LoadF(L"aim", L"ScopeStereo", 0) != 0;  // pip1
     *EngineScopeNarrow() = LoadF(L"aim", L"ScopeNarrow", 1) != 0;  // narrow1
+    *EngineScopeThroughReload() = LoadF(L"aim", L"ScopeThroughReload", 1) != 0;  // rlscope1
     {
         int o = (int)LoadF(L"aim", L"ScopeOutside", 0);
         *VrsScopeOutside() = o < 0 ? 0 : o > 2 ? 2 : o;
@@ -398,8 +397,8 @@ void LoadSettings() {
     g_hideMarkIcon = LoadF(L"hud", L"HideMapMarkerIcon", 1) != 0;
     g_mapHead = LoadF(L"hud", L"MinimapFollowsHead", 1) != 0;  // headmap1
     InputMapLoad();
-    *VrLeftHanded() = LoadF(L"vr", L"LeftHanded", 0) != 0;  // lefty1
-    Log("menu: %s", *VrLeftHanded() ? "LEFT-HANDED mode ([vr] LeftHanded=1): the controllers swap roles" : "right-handed ([vr] LeftHanded=0)");
+    XrSetLefty(LoadF(L"vr", L"LeftHanded", 0) != 0);  // mroom1 (same key as bd122's lefty1)
+    Log("menu: %s", XrLefty() ? "LEFT-HANDED mode ([vr] LeftHanded=1): the mod works in a mirrored room" : "right-handed ([vr] LeftHanded=0)");
     ComfortLoad();  // comfort1
     g_picOn = LoadF(L"menu", L"SidePicture", 1) != 0;  // menu2
     g_picRight = LoadF(L"menu", L"SidePictureRight", 1) != 0;
@@ -516,7 +515,19 @@ void Place() {
     g_n[0] = -f[0], g_n[1] = 0, g_n[2] = -f[2];  // towards the viewer
     g_u[0] = 0, g_u[1] = 1, g_u[2] = 0;
     g_r[0] = -f[2], g_r[1] = 0, g_r[2] = f[0];  // right = forward x up
+    if (XrLefty()) g_r[0] = -g_r[0], g_r[2] = -g_r[2];  // mroom1: this is the mirrored room; the panel's right as you really see it
     g_placed = true;
+}
+
+// mroom1: left-handed mode on / off (VR menu, debug menu): saved, this panel placed again where you look (its place was the
+// other room's) and a recentre asked for (the room flips, so the old anchor is on the other side).
+void MenuSetLefty(bool on) {
+    if (on == XrLefty()) return;
+    XrSetLefty(on);
+    SaveF(L"vr", L"LeftHanded", on ? 1.f : 0.f);
+    g_placed = false;
+    HeadtrackRequestRecenter();
+    Log("menu: %s mode", on ? "left-handed (mirrored room)" : "right-handed");
 }
 
 // Where the right controller points on the panel, in texture pixels.
@@ -844,7 +855,9 @@ void VrPage(const float *t) {
     if (*EngineSceneMsg()) ImGui::TextDisabled("%s", EngineSceneMsg());
     if (EngineScenesListed() && ImGui::Button("Forget all my scenes")) EngineScenesForget();
     ImGui::Separator();
+    g_leftyTextHold = true;  // mroom1: the real eyes
     ImGui::Text("Frame time (ms)   CPU left %.1f  right %.1f   GPU left %.1f  right %.1f", t[0], t[1], t[3], t[4]);
+    g_leftyTextHold = false;
     ImGui::Text("Headset wait %.1f ms   (90 Hz budget 11.1 ms)", t[2]);
     if (g_bloodDragon && More("Cyber-eye (left grip held at the head)")) {  // cybermenu1
         bool cs = false;
@@ -933,36 +946,21 @@ void VrPage(const float *t) {
         g_turretHeight = th / 100;
         if (ImGui::IsItemDeactivatedAfterEdit()) SaveF(L"vr", L"TurretHeight", g_turretHeight);
     }
-    // lefty3 (DrGonzaga 22 Nov: "Can we just have it as experimental in the debug menu, under VR options, with an
-    // explanation as to how to manually move guns over?"): off the VR menu, here with its how-to.
-    if (More("Left-handed mode (EXPERIMENTAL)")) {
-        bool lh = *VrLeftHanded();
-        if (ImGui::Checkbox("Left-handed: the gun is in my LEFT hand", &lh)) {
-            *VrLeftHanded() = lh, SaveF(L"vr", L"LeftHanded", lh ? 1.f : 0.f);
-            Log("menu: %s mode (debug menu)", lh ? "left-handed" : "right-handed");
-        }
-        if (lh && ImGui::Checkbox("Mirror the game's arms (its left hand holds the gun; not the bow, Killstar or zipline)", HandsMirrorArms()))
-            SaveF(L"vr", L"LeftHandedMirrorArms", *HandsMirrorArms() ? 1.f : 0.f);
+    // mroom1 (DrGonzaga 5 Dec, "a proper left handed mode"): the tick box is on the VR menu's VR page too (synth.inc).
+    if (More("Left-handed mode")) {
+        bool lh = XrLefty();
+        if (ImGui::Checkbox("Left-handed mode (everything mirrored: gun and trigger in the other hand)", &lh)) MenuSetLefty(lh);
+        g_leftyTextHold = true;  // (this explanation names the real hands either way)
         ImGui::TextWrapped(
-            "Experimental. The controllers swap roles: gun, trigger, aim, holster grabs and melee on the LEFT controller, "
-            "walking and the two-handed grip on the RIGHT; the sticks, A/X and B/Y swap. The Menu button stays on the left.");
+            "The whole mod is mirrored, not just the controllers: the gun, sights, scope, bow, hands, holsters, wrist menu, "
+            "cyber-eye and slow motion clock all work as a mirror image of the right-handed setup, so every gun's tuned "
+            "position works in the left hand as it is. The world itself is not mirrored.");
         ImGui::TextWrapped(
-            "Each gun keeps a separate LEFT-hand position and angle; your right-hand settings are never changed. "
-            "The first time you pick up a gun left-handed it starts as a mirror image of its right-hand setting "
-            "(Right, Yaw and Roll flip sign) and is saved.");
+            "Button, hand and side names in these menus and in the game's training prompts are named for your real hands "
+            "while it is on. The Menu button stays on the left controller.");
         ImGui::TextWrapped(
-            "To move a gun over by hand: switch this on, hold the gun in your left hand, open Guns > Gun & body and use "
-            "the Right / Up / Forward and Pitch / Yaw / Roll sliders. They now change only the left-hand values and save on "
-            "release. Do each gun once. The button below starts the current gun again from its right-hand setting.");
-        ImGui::TextWrapped(
-            "In fc3vr.ini each gun's section [gun.NAME] has Right, Up, Forward, Pitch, Yaw, Roll (right hand) and "
-            "LeftRight, LeftUp, LeftForward, LeftPitch, LeftYaw, LeftRoll (left hand). You can copy numbers across there "
-            "with the game closed: Right, Yaw and Roll need their sign flipped. Delete the Left keys to start a gun again from the mirror.");
-        if (lh && GunAttachName()[0]) {
-            if (ImGui::Button("Reset this gun's left hand from its right hand (mirrored)")) GunAttachLeftFromRight(), Later(GunAttachSave);
-            ImGui::SameLine();
-            ImGui::TextDisabled("(%s)", GunAttachName());
-        }
+            "If a gun or your arms look inside out, set LeftHandedTwoSided=1 under [vr] in fc3vr.ini (draws everything two-sided).");
+        g_leftyTextHold = false;
     }
 }
 
@@ -1187,6 +1185,8 @@ void BeamScopePage() {
         SaveF(L"aim", L"ScopeStereo", *EngineScopePip() ? 1.f : 0.f), Log("scope: picture-in-picture %s (menu)", *EngineScopePip() ? "on" : "off");
     if (ImGui::Checkbox("Show the gun while zoomed (the game hides scoped guns)", GunAttachScopeShowGun()))  // scopegun2
         SaveF(L"aim", L"ScopeShowGun", *GunAttachScopeShowGun() ? 1.f : 0.f);
+    if (ImGui::Checkbox("Scope stays on while reloading if you keep looking through it", EngineScopeThroughReload()))  // rlscope1
+        SaveF(L"aim", L"ScopeThroughReload", *EngineScopeThroughReload() ? 1.f : 0.f);
     if (ImGui::Checkbox("Draw only what the lens shows (faster, sharper)", EngineScopeNarrow()))  // narrow1
         SaveF(L"aim", L"ScopeNarrow", *EngineScopeNarrow() ? 1.f : 0.f), Log("scope: draw only what the lens shows %s (menu)", *EngineScopeNarrow() ? "on" : "off");
     if (*EngineScopePip()) {
@@ -1490,7 +1490,10 @@ void HudPage() {
             bool b = (*hide >> i) & 1;
             char id[40];
             snprintf(id, sizeof id, "%s##hide%d", areas[i], i);
-            if (ImGui::Checkbox(id, &b)) *hide = b ? (*hide | (1 << i)) : (*hide & ~(1 << i)), ch = true;
+            g_leftyTextHold = true;  // mroom1: places on the HUD picture, which is never mirrored
+            const bool hc = ImGui::Checkbox(id, &b);
+            g_leftyTextHold = false;
+            if (hc) *hide = b ? (*hide | (1 << i)) : (*hide & ~(1 << i)), ch = true;
             if (i % 3 != 2) ImGui::SameLine(i % 3 == 0 ? 240.f : 520.f);
         }
         ch |= ImGui::SliderInt("HUD starts at pass", HudFirstPass(), 1, 6);
@@ -1504,8 +1507,10 @@ void HudPage() {
 }
 
 void ButtonsPage() {
+    g_leftyTextHold = true;  // mroom1: names a Quest button and a game button; both are real here
     ImGui::TextWrapped("What each Quest controller input sends to the game (as an Xbox pad button). "
                        "Example: to press B for the game's X, set B to X. Saved straight away.");
+    g_leftyTextHold = false;
     ImGui::TextDisabled("Both stick clicks always open this menu; B always closes it.");
     if (ImGui::Checkbox("On foot: right grip just holds the gun, X does the grip's job", InputGripHoldPtr()))
         Later(InputMapSave);
@@ -1524,7 +1529,10 @@ void ButtonsPage() {
         ImGui::TextDisabled("While the game is paused, Menu goes to the game as mapped below. Minimap on / off is on the HUD page.");
         if (ImGui::Checkbox("Left grip opens the weapon wheel on foot", InputLeftGripWheel())) Later(InputMapSave);  // map1x
         ImGui::TextDisabled("Off = left grip only holds the gun with both hands (weapons from the holsters).");
-        if (ImGui::Checkbox("In the game's menus and map, B is B and X is X (matches the pictures)", InputMenuNaturalBX())) Later(InputMapSave);  // menuxb1
+        g_leftyTextHold = true;  // mroom1: real buttons and the game's pictures (left-handed: A and Y too, input.cpp)
+        const bool nbx = ImGui::Checkbox("In the game's menus and map, B is B and X is X (matches the pictures)", InputMenuNaturalBX());
+        g_leftyTextHold = false;
+        if (nbx) Later(InputMapSave);  // menuxb1
         ImGui::Text("Walk where:");  // walkdir1
         ImGui::SameLine();
         if (ImGui::RadioButton("the gun aims", InputWalkDir(), 0)) Later(InputMapSave);
@@ -1538,7 +1546,7 @@ void ButtonsPage() {
         int *m = InputMap(i);
         ImGui::SetNextItemWidth(360);
         char id[48];
-        snprintf(id, sizeof id, "%s##map%d", InputMapName(i), i);
+        snprintf(id, sizeof id, "%s##map%d", LeftyShort(InputMapName(i)), i);  // mroom1: "A" is too short for the text filter
         if (ImGui::BeginCombo(id, InputOutputName(*m))) {
             for (int o = 0; o < InputOutputCount(); ++o)
                 if (ImGui::Selectable(InputOutputName(o), *m == o)) *m = o, Later(InputMapSave);
@@ -1559,7 +1567,7 @@ void ButtonsPage() {
 
 void GunBodyPage() {
     if (GunAttachName()[0])
-        ImGui::Text("Gun position in the %s hand (%s, saved automatically per weapon)", GunAttachLeftValues() ? "LEFT" : "right", GunAttachName());
+        ImGui::Text("Gun position in the gun hand (%s, saved automatically per weapon; left-handed uses the same values, mirrored)", GunAttachName());
     else
         ImGui::Text("Gun position in the hand (no gun learnt yet)");
     float *o = GunAttachOffset();
@@ -2279,20 +2287,12 @@ void BowPage() {
     }
     ImGui::Text("Arrow in the right hand (before it is nocked; points out the front of the controller at zero)");
     {
-        // arrowsets1 (DrGonzaga 13 Nov): the first arrow (the bow's own, until the first shot after loading) and the
-        // later ones are different models; each has its own place in the hand. Pick which one the sliders move.
-        static int s_set;  // 0 later arrows, 1 the first arrow
-        static const wchar_t *const kF[6] = {L"FirstGripRight", L"FirstGripUp", L"FirstGripForward", L"FirstGripPitch", L"FirstGripYaw", L"FirstGripRoll"};
-        ImGui::TextUnformatted("Adjust:");
-        ImGui::SameLine();
-        ImGui::RadioButton("Later arrows", &s_set, 0);
-        ImGui::SameLine();
-        ImGui::RadioButton("First arrow", &s_set, 1);
+        // onearrow1 (FC3 4 Dec, bd180): one set for every arrow. The bow's own first arrow is placed from these through
+        // the two models' rests on the bow (gunattach PlaceArrow), so it has no sliders of its own any more.
         int kind = GunAttachArrowKind();
-        ImGui::SameLine();
-        ImGui::TextDisabled(kind == 1 ? "(in your hand now: the FIRST arrow)" : kind == 2 ? "(in your hand now: a LATER arrow)" : "(no arrow in your hand now)");
-        if (kind && (kind == 1) != (s_set == 1)) ImGui::TextDisabled("You are adjusting the other kind: nothing will move until that arrow is in your hand.");
-        float *ap = s_set ? BowArrowPoseFirst() : BowArrowPose();
+        ImGui::TextDisabled(kind == 1 ? "One setting for every arrow. (In your hand now: the bow's own first arrow; it follows these.)"
+                            : kind == 2 ? "One setting for every arrow. (In your hand now: an arrow from the quiver.)" : "One setting for every arrow.");
+        float *ap = BowArrowPose();
         bool ch = false;
         char lab[32];
         for (int i = 0; i < 6; ++i) {
@@ -2301,24 +2301,11 @@ void BowPage() {
             ch |= i < 3 ? FineSlider(lab, &ap[i], -0.5f, 0.5f, "%.4f m", 0.005f) : FineSlider(lab, &ap[i], -180, 180, "%.2f deg", 1);
         }
         if (ch)
-            for (int i = 0; i < 6; ++i) SaveF(L"twohand", s_set ? kF[i] : kA[i], ap[i]);
-        // along the shaft: the later arrows' value is the base, the first arrow's is that plus its own shift;
-        // moving the later arrows leaves the first arrow where it is
-        if (!s_set) {
-            float was = *BowArrowLength(), al = was * 100;  // bow7p: one slider for where the hand grips the shaft
-            if (FineSlider("Grip along the shaft (tip this far ahead of the hand)", &al, -20, 110, "%.1f cm", 1)) {
-                *BowArrowLength() = al / 100;
-                *BowFirstArrowShift() -= al / 100 - was;
-                SaveF(L"twohand", L"ArrowTipAhead", al / 100);
-                SaveF(L"twohand", L"FirstArrowShift", *BowFirstArrowShift());
-            }
-        } else {
-            float tot = (*BowArrowLength() + *BowFirstArrowShift()) * 100;
-            if (FineSlider("Grip along the shaft (tip this far ahead of the hand)##first", &tot, -100, 200, "%.1f cm", 1)) {
-                *BowFirstArrowShift() = tot / 100 - *BowArrowLength();
-                SaveF(L"twohand", L"FirstArrowShift", *BowFirstArrowShift());
-            }
-        }
+            for (int i = 0; i < 6; ++i) SaveF(L"twohand", kA[i], ap[i]);
+        float al = *BowArrowLength() * 100;  // bow7p: one slider for where the hand grips the shaft
+        if (FineSlider("Grip along the shaft (slides the arrow forward / back in the hand)", &al, -20, 110, "%.1f cm", 1))
+            SaveF(L"twohand", L"ArrowTipAhead", al / 100);
+        *BowArrowLength() = al / 100;
     }
     ImGui::TextDisabled("Nocked, the arrow sits on the bow as the game animates it: string and arrow draw back\n"
                         "together as far as your hands pull (see Full draw below).");
@@ -2388,7 +2375,9 @@ void DebugPage() {
     {
         float ft[5];
         StereoFrameTimes(ft);
+        g_leftyTextHold = true;  // mroom1: the real eyes
         ImGui::Text("CPU per eye now (ms): left %.2f  right %.2f   headset wait %.1f", ft[0], ft[1], ft[2]);
+        g_leftyTextHold = false;
     }
     ImGui::Separator();
     if (More("VR switches (leave on; for testing)")) {
@@ -2760,9 +2749,11 @@ void PicSettings(int page) {
          "1600 x 1200 suits the panel best. Replace a file, then press Reload.");
     if (ImGui::Button("Reload pictures")) g_picWant = true;
     if (ImGui::Checkbox("Show the picture beside the menu", &g_picOn)) SaveF(L"menu", L"SidePicture", g_picOn ? 1.f : 0.f);
+    g_leftyTextHold = true;  // mroom1: the picture keeps the side you really see (PicQuad uses the real right)
     if (ImGui::RadioButton("Right of the menu", g_picRight == 1)) g_picRight = 1, SaveF(L"menu", L"SidePictureRight", 1);
     ImGui::SameLine();
     if (ImGui::RadioButton("Left of the menu", g_picRight == 0)) g_picRight = 0, SaveF(L"menu", L"SidePictureRight", 0);
+    g_leftyTextHold = false;
     float cm = g_picHeight * 100;
     if (ImGui::SliderFloat("Picture height", &cm, 30, 120, "%.0f cm")) g_picHeight = cm / 100;
     if (ImGui::IsItemDeactivatedAfterEdit()) SaveF(L"menu", L"SidePictureHeight", g_picHeight);

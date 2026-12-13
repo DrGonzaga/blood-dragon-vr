@@ -72,6 +72,40 @@ order and stop at the first one that fixes it.
    github.com/DrGonzaga/blood-dragon-vr/issues/new/choose, pick the bug report, and drag that
    file (and bin\fc3vr.log, zipped if it is big) into the form. A GitHub account is free.
 
+ASK AN AI ASSISTANT TO WALK YOU THROUGH IT
+An AI assistant (ChatGPT, Claude, Copilot, Gemini...) can take you through the steps above one
+at a time. Run Setup and choose 7 Ask an AI for help: it copies this question for you. Paste it
+into the assistant, fill in the parts in [square brackets] and attach your problem report
+(Setup, Make a problem report). AI assistants can be wrong: never turn off your antivirus
+completely and never paste commands it gives you. The question:
+
+  I'm trying to get the Blood Dragon VR mod working on my Windows PC. It's a free VR mod for
+     the game Far Cry 3 Blood Dragon: https://github.com/DrGonzaga/blood-dragon-vr
+  I'm not a technical person, so please keep it simple.
+
+  What happens: [the game won't start / it starts but stays flat on the monitor / it crashes at
+     start-up / something else: describe it]
+  My headset: [e.g. Quest 3], connected with [e.g. Virtual Desktop / Quest Link / SteamVR]
+  My copy of the game is on: [Steam / Ubisoft Connect]
+  I've attached my problem report (Setup > Make a problem report puts it on my desktop) and any
+     screenshots of error messages.
+
+  Please:
+  1. Read my report and the mod's troubleshooting steps here:
+     https://github.com/DrGonzaga/blood-dragon-vr#wont-start-stays-flat-or-crashes-at-start-up.
+     Then tell me the most likely cause in one or two sentences.
+  2. Walk me through the fix one step at a time: exactly where to click and what to type. Wait
+     for me to say "done" or send a screenshot before giving the next step.
+  3. Use the mod's own Setup first (Check my PC, Install, Repair Steam registration) before any
+     manual change.
+  4. Keep my PC safe. Don't have me turn off my antivirus, Windows Security or the firewall
+     altogether; only allow the one Blood Dragon VR file if it was blocked. Only download the
+     mod from its GitHub Releases page. Don't give me scripts or commands to paste. For every
+     change, tell me how to undo it.
+  5. If we can't fix it, help me write a short bug report for
+     https://github.com/DrGonzaga/blood-dragon-vr/issues/new/choose with my problem report
+     attached.
+
 PLAYING OFFLINE (UBISOFT CONNECT)
 The game's online services are closed, but Ubisoft Connect can still get in the way (sign-in
 windows, its overlay, waiting for the internet). First sign in to Ubisoft Connect once while

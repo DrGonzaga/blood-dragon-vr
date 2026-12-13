@@ -925,6 +925,19 @@ void LaserDraw(IDXGISwapChain *sc) {
             else memcpy(ax[j], a[j], 12);
         }
         for (int i = 0; i < 3; ++i) C[i] = hand[i] + ax[0][i] * g_sight[0] + ax[1][i] * g_sight[1] + ax[2][i] * g_sight[2];
+        float fA[9], fb[3], E[3][3];
+        if (GunAttachSightFollow(fA, fb)) {  // sightfollow2 (bd180): the window rides its optic as the game's animation shifts the gun
+            const float c[3] = {g_sight[0], g_sight[2], g_sight[1]};  // right, forward, up
+            float c2[3];
+            memcpy(E[0], ax[0], 12), memcpy(E[1], ax[2], 12), memcpy(E[2], ax[1], 12);
+            for (int k = 0; k < 3; ++k) c2[k] = fb[k] + c[0] * fA[k] + c[1] * fA[3 + k] + c[2] * fA[6 + k];
+            for (int i = 0; i < 3; ++i) {
+                C[i] = hand[i] + E[0][i] * c2[0] + E[1][i] * c2[1] + E[2][i] * c2[2];
+                ax[0][i] = fA[0] * E[0][i] + fA[1] * E[1][i] + fA[2] * E[2][i];  // right
+                ax[2][i] = fA[3] * E[0][i] + fA[4] * E[1][i] + fA[5] * E[2][i];  // forward
+                ax[1][i] = fA[6] * E[0][i] + fA[7] * E[1][i] + fA[8] * E[2][i];  // up
+            }
+        }
         if (g_sight[6] != 0) {  // sight3: the window (and its reticle) turned about the gun's forward, clockwise
             float c = cosf(g_sight[6] * 0.0174533f), sn = sinf(g_sight[6] * 0.0174533f), r2[3], u2[3];
             for (int i = 0; i < 3; ++i) r2[i] = ax[0][i] * c - ax[1][i] * sn, u2[i] = ax[1][i] * c + ax[0][i] * sn;
@@ -1030,8 +1043,8 @@ void LaserDraw(IDXGISwapChain *sc) {
                     // The gun's up (the turned window's) on this eye's screen: the reticle cants with the gun.
                     float ux = Dot(ax[1], nr), uy = Dot(ax[1], v.up), ul = sqrtf(ux * ux + uy * uy);
                     if (ul < 1e-3f) ux = 0, uy = 1, ul = 1;
-                    if (g_sight[11] != 0) {  // sight4: its own fine turn, clockwise
-                        float c = cosf(g_sight[11] * 0.0174533f), sn = sinf(g_sight[11] * 0.0174533f);
+                    if (g_sight[11] != 0) {  // sight4: its own fine turn, clockwise (mroom1: the mirror image's is the other way)
+                        float c = cosf(g_sight[11] * 0.0174533f), sn = sinf(g_sight[11] * 0.0174533f) * LeftySign();
                         float nx = ux * c + uy * sn, ny = uy * c - ux * sn;
                         ux = nx, uy = ny;
                     }

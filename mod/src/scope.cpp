@@ -618,6 +618,68 @@ void ScopeCapture(IDXGISwapChain *sc) {
 // farther than the eye distance + range + 6 cm, within 5 cm of its axis, the gun pointing within 40 deg of the head's
 // forward; off again past + 10 cm / 8 cm (so it doesn't flicker at the edge). Also learns the game's zoom while the
 // trigger is held (for scoping without it).
+// seen1 (FC3 1 Dec, bd180; DrGonzaga: "the glass turned on as a black circle before the eye was lined up with the picture"):
+// how much of the glass (0..1) shows the picture from this eye, by the lens shader's own sums (eye box circle, picture edge)
+// at 61 points over the glass. ex / ey: the eye off the scope's axis along the picture's right / up. The glass shows only
+// once [aim] ScopeMinPicture (0.15) of it shows picture, and stays on down to a third of that; each eye on its own, so the
+// eye that isn't at the eyepiece doesn't get a black disc either. 0 = the old way.
+static float g_minPic = -1;
+static bool g_seenOn[2];
+static DWORD g_seenT[2];
+static float MinPicture() {
+    if (g_minPic < 0) {
+        wchar_t path[MAX_PATH], buf[32];
+        IniPath(path);
+        GetPrivateProfileStringW(L"aim", L"ScopeMinPicture", L"0.15", buf, 32, path);
+        const float v = (float)_wtof(buf);
+        g_minPic = v < 0 ? 0 : v > 0.9f ? 0.9f : v;
+        Log("scope: seen1: the rifle scope's glass shows once %.0f%% of it shows the picture", g_minPic * 100);
+    }
+    return g_minPic;
+}
+static float RifleSeenFrac(float ex, float ey, float relief) {
+    if (relief < 0.005f) return 0;
+    const float rad = (g_rv[3] > 0.005f ? g_rv[3] : 0.005f) * 0.5f, ed = g_rv[5] > 0.02f ? g_rv[5] : 0.02f;
+    const float fill = g_rv[7] < 0.3f ? 0.3f : g_rv[7] > 3 ? 3 : g_rv[7], th = rad / ed * fill, fz = 1.0f;  // FC3: RifleFold() (no rim fold here)
+    const float box = g_rv[4] > 0.002f ? g_rv[4] : 0.002f, rng = g_rv[6] > 0.005f ? g_rv[6] : 0.005f;
+    const float off = fabsf(relief - g_rv[5]) - rng, field = 1.6f - (off > 0 ? off / rng : 0.0f) - 0.125f;
+    if (field <= 0) return 0;
+    const float cx = ex / box * 0.6f, cy = -ey / box * 0.6f, k = 1.0f / (relief * th);
+    int n = 0, in = 0;
+    for (int j = -4; j <= 4; ++j)
+        for (int i = -4; i <= 4; ++i) {
+            const float gx = i * 0.235f, gy = j * 0.235f;  // over the glass, out to 0.94 of its radius
+            if (gx * gx + gy * gy > 0.94f * 0.94f) continue;
+            ++n;
+            const float dx = (gx * rad - ex) * k, dy = -(gy * rad - ey) * k;
+            if ((dx * dx + dy * dy) * fz * fz > 0.985f * 0.985f) continue;  // past the picture's edge
+            const float fx = dx - cx, fy = dy - cy;
+            if (fx * fx + fy * fy > field * field) continue;  // the tube's shadow (eye box)
+            ++in;
+        }
+    return n ? float(in) / n : 0;
+}
+// Once per eye per drawn frame (RifleLayout): true = this eye may draw the glass.
+static bool RifleSeenUpdate(int eye, float ex, float ey, float relief) {
+    const float mp = MinPicture();
+    if (mp <= 0 || (eye != 0 && eye != 1)) return true;
+    const DWORD now = GetTickCount();
+    if (now - g_seenT[eye] > 250) g_seenOn[eye] = false;  // not drawn for a while: start from "not seen"
+    g_seenT[eye] = now;
+    const float fr = RifleSeenFrac(ex, ey, relief);
+    const bool was = g_seenOn[eye];
+    g_seenOn[eye] = fr >= (was ? mp * 0.34f : mp) && fr > 0.0f;
+    if (was != g_seenOn[eye] && g_verboseLog)
+        Log("scope: seen1: %s eye %s the picture (%.0f%% of the glass)", eye ? "right" : "left", g_seenOn[eye] ? "sees" : "lost", fr * 100);
+    {   // bd181: every 2 s while the rifle scope is drawn (40 lines a session), to check the rule against what you see
+        static DWORD s_t[2];
+        static int s_n;
+        if (s_n < 40 && now - s_t[eye] > 2000)
+            s_t[eye] = now, ++s_n, Log("scope: seen1: %s eye %.1f cm behind the glass, %.1f cm right, %.1f cm up of its axis: %.0f%% of the glass shows picture (%s)",
+                                       eye ? "right" : "left", relief * 100, ex * 100, ey * 100, fr * 100, g_seenOn[eye] ? "drawn" : "hidden");
+    }
+    return g_seenOn[eye];
+}
 static void RifleEyeCheck() {
     // zoomkeep1 (DrGonzaga 22 Nov: zoomed with the trigger and A, then without the trigger "it didn't save the zoom"): the
     // game's zoom was learnt on every zoomed frame, so letting go of the trigger learnt the frames where the game was
@@ -663,6 +725,9 @@ static void RifleEyeCheck() {
     const float angOff = ang + 4 * 0.0174533f < 1.57f ? ang + 4 * 0.0174533f : 1.57f;
     const float reachOff = reach + (reach * 0.10f > 0.015f ? reach * 0.10f : 0.015f);  // generous1: grows with a long reach (gunstock)
     g_eyeNow[0] = relief * 100, g_eyeNow[1] = lat * 100, g_eyeNow[2] = acosf(along < -1 ? -1 : along > 1 ? 1 : along) * 57.29578f;
+    // seen1 gate 2 (bd180) removed in bd181: Blood Dragon checks the eyepiece from the LEFT eye only (FC3 checks each
+    // eye), so with the right eye at the scope the left eye is ~6 cm off its axis, saw 0% of the picture and the auto scope
+    // never came on (DrGonzaga 13 Dec: "no image in the scope"). Only the per-eye drawing gate (RifleLayout) stays.
     const bool on = was ? relief > -0.02f && relief < far0 + reachOff && lat < side * 1.25f && along > cosf(angOff)
                         : relief > 0.0f && relief < far0 + reach && lat < side && along > cosf(ang);
     if (on != was) LogV("scope: rifle scope %s the eye (eye %.1f cm behind the glass, %.1f cm off its axis)", on ? "at" : "away from", relief * 100, lat * 100);
@@ -670,7 +735,7 @@ static void RifleEyeCheck() {
 }
 
 // rifle1: the eyepiece glass on the gun as this eye sees it, and what the shader needs for the view through it.
-static bool RifleLayout(const EngineView &v, const float hand0[3], float tx, float ty, bool glassOnly, Cb &cb) {
+static bool RifleLayout(const EngineView &v, const float hand0[3], float tx, float ty, bool glassOnly, Cb &cb, int eye) {
     float m[16];
     if (!HeadtrackHand(1, m, nullptr)) return false;
     // The controller frame (rows right, forward, up), as the sight window uses it (laser.cpp), turned with the kick.
@@ -731,6 +796,7 @@ static bool RifleLayout(const EngineView &v, const float hand0[3], float tx, flo
     // it); nearer or farther than EyeDistance +- EyeRange, the field closes in.
     const float box = g_rv[4] > 0.002f ? g_rv[4] : 0.002f, ed = g_rv[5], rng = g_rv[6] > 0.005f ? g_rv[6] : 0.005f;
     const float lx = Dot(E, rr), ly = Dot(E, ru), off = fabsf(relief - ed) - rng;
+    if (!glassOnly && !RifleSeenUpdate(eye, lx, ly, relief)) return false;  // seen1: no black disc for an eye that can't see the picture
     cb.rB[0] = lx / box * 0.6f, cb.rB[1] = -ly / box * 0.6f;
     cb.rB[2] = glassOnly ? -1.0f : 1.6f - (off > 0 ? off / rng : 0.0f);
     cb.rB[3] = 0.25f;
@@ -740,7 +806,9 @@ static bool RifleLayout(const EngineView &v, const float hand0[3], float tx, flo
         cb.rot[0] = l > 0.2f ? gx / l : 0, cb.rot[1] = l > 0.2f ? gy / l : 1, cb.rot[2] = g_glow;
         // squareturn1 (DrGonzaga 22 Nov: the square eyebox is "a bit canted"): "Scope reticle turn" turns the glass, the
         // picture's square, the eye box and the reticle together on the rifle (clockwise), as it does the floating lens.
-        const float a = g_retTurn * 0.0174533f, c = cosf(a), sn = sinf(a), ux = cb.rot[0], uy = cb.rot[1];
+        // mroom1 (left-handed): the picture-space turn is mirrored; the glass's own square (rf.w, in the quad's frame, which
+        // is built on the mirror-image gun) mirrors by itself.
+        const float a = g_retTurn * 0.0174533f, am = a * LeftySign(), c = cosf(am), sn = sinf(am), ux = cb.rot[0], uy = cb.rot[1];
         cb.rot[0] = ux * c + uy * sn, cb.rot[1] = -ux * sn + uy * c;
         cb.rf[3] = a;
     }
@@ -789,7 +857,7 @@ void ScopeDraw(IDXGISwapChain *sc) {
     if (!LaserRay(v, hand, dir, raw) || !XrGetHeadsetFov(&tx, &ty)) return;
     Cb cb = {};
     if (g_rifle) {
-        if (!RifleLayout(v, hand, tx, ty, glassOnly, cb)) return;
+        if (!RifleLayout(v, hand, tx, ty, glassOnly, cb, eye)) return;
     } else {
         // Lens centre: towards the aim point, 100 m along the beam; a billboard 1 m away.
         float c[3];
@@ -834,7 +902,7 @@ void ScopeDraw(IDXGISwapChain *sc) {
                 if (l > 0.2f) cb.rot[0] = gx / l, cb.rot[1] = gy / l;
             }
             // Per-gun correction (each gun model's own axes differ), clockwise.
-            float a = g_retTurn * 0.0174533f, c = cosf(a), sn = sinf(a), ux = cb.rot[0], uy = cb.rot[1];
+            float a = g_retTurn * 0.0174533f * LeftySign(), c = cosf(a), sn = sinf(a), ux = cb.rot[0], uy = cb.rot[1];  // mroom1: the mirrored turn
             cb.rot[0] = ux * c + uy * sn, cb.rot[1] = -ux * sn + uy * c;
         }
     }
@@ -853,7 +921,7 @@ void ScopeDraw(IDXGISwapChain *sc) {
     cb.fx2[0] = g_corner, cb.fx2[1] = g_crt, cb.fx2[2] = g_fringe, cb.fx2[3] = 0;  // square2
     cb.opt[0] = EngineScopeDrawnZoom() / (g_zoom < 1 ? 1 : g_zoom);  // narrow1: the picture already holds 1 / (drawn zoom) of the game's view
     cb.opt[1] = (float)g_w / g_h;
-    cb.opt[2] = g_reticle[0], cb.opt[3] = -g_reticle[1];  // lens y runs down
+    cb.opt[2] = g_reticle[0] * LeftySign(), cb.opt[3] = -g_reticle[1];  // lens y runs down (mroom1: the offset to the right is mirrored)
     cb.col[0] = 0.80f, cb.col[1] = 0.04f, cb.col[2] = 0.20f, cb.col[3] = g_retAlpha;  // the beam's ruby red
 
     ID3D11DeviceContext *ctx = g_ctx;

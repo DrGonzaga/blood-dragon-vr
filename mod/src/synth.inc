@@ -266,6 +266,17 @@ void SGraphics() {
 }
 
 void SVr() {
+    SectionHead("LEFT-HANDED");  // mroom1 (DrGonzaga 5 Dec: "a proper left handed mode", ticked in the VR menu)
+    {
+        bool lh = XrLefty();
+        if (NeonToggle("Left-handed mode", &lh)) MenuSetLefty(lh);
+        g_leftyTextHold = true;  // (these notes name the real hands either way)
+        SNote("Everything is mirrored: gun and trigger in your left hand, walking stick on the right, holsters, wrist menu, cyber-eye, "
+              "slow motion clock and the bow all swap sides. Your guns keep their tuned positions. The world is not mirrored.");
+        if (XrLefty()) SNote("On: buttons, hands and sides in these menus and in the game's training prompts are named for your real hands. "
+                             "The menu pointer is your left controller. The Menu button stays on the left controller.");
+        g_leftyTextHold = false;
+    }
     SectionHead("WORLD SCALE");  // wscale1 (DrGonzaga 24 Nov: "add a world scale slider to the VR menu")
     {
         static float s_ws = -1;
@@ -525,7 +536,7 @@ void SGuns() {
 int SynthPic() {  // the picture shown for the Controls screen picked
     if (g_ctlScreen == 2) return kPicTutorial;  // tut1
     int i = g_ctlScreen == 0 ? kPicControllers : kPicBody;
-    if (*VrLeftHanded()) {
+    if (XrLefty()) {  // mroom1: the left-handed picture, if there is one
         int l = g_ctlScreen == 0 ? kPicControllersL : kPicBodyL;
         if (g_picSrv[l]) i = l;
     }
@@ -558,8 +569,10 @@ void SControls() {
         g_picHeight = cm / 100;
     }
     if (NeonButton("Reload pictures", ImVec2(300, 54), kPurple)) g_picWant = true;
+    g_leftyTextHold = true;  // mroom1: file names
     SNote("Replace controls-body.png in bin\\bdvr-pictures and press Reload. "
           "For left-handed play, controls-body-left.png is used if it is there.");
+    g_leftyTextHold = false;
     // remap1 (DrGonzaga 23 Nov) then ctl2 (DrGonzaga 23 Nov, controls revamp: "action -> control (group of actions) ... include
     // thumbsticks"): the actions by situation, each with the control that does it; "Change" then press the control.
     // The table underneath is still input.cpp's [buttons] map (Touch input -> pad output); a row is a pad output.
@@ -577,7 +590,7 @@ void SControls() {
         dl->AddText(lf, FontPx(lf), ImVec2(p.x + 10, p.y + (kRowH - ts.y) * 0.5f), U32(fixed ? kDim : kWhite, 1), label);
         bool busy = Busy(kind, out);
         char tmp[96];
-        const char *v = busy ? tmp : bound[0] ? bound : "(none)";
+        const char *v = busy ? tmp : bound[0] ? LeftyShort(bound) : "(none)";  // mroom1: "A" is too short for the text filter
         if (busy) snprintf(tmp, sizeof tmp, "Press a control... %.0f", ceilf(InputCaptureLeft()));
         bool clr = !fixed && kind % 10 == 0 && out > 0;  // ctl3: Clear on action rows
         float x0 = p.x + w - kCtlW - 12 - (clr ? 112 : 0), cw = fixed ? kCtlW : kCtlW - 150;
@@ -667,13 +680,17 @@ void SControls() {
     static const struct { const char *n; int o; } kVo[] = {{"Game's B", oB}, {"Game's Y (weapon)", oY},
         {"Game's LB", oLB}, {"Game's RB", oRB}, {"Game's left stick click", oLS}, {"Game's right stick click", oRS}};
     for (auto &v : kVo)
-        VAct(v.n, v.o);
+        VAct(LeftyPre(v.n), v.o);  // mroom1: the game's pad buttons are not mirrored (pre-turned so the filter turns them back)
     if (NeonButton("Reset controls to the defaults", ImVec2(460, 54), kPurple)) {
         InputShipDefaults();  // ctl3: both tables, the layout Setup ships
         ms = true;
     }
     if (!XrThumbrestsBound()) SNote("Thumbrests: these controllers don't report them (Quest-style controllers only).");
-    if (*VrLeftHanded()) SNote("Left-handed: the names are the gun hand's buttons (A means the button under your gun hand's thumb).");
+    if (XrLefty()) {  // mroom1
+        g_leftyTextHold = true;
+        SNote("Left-handed: the names here are your real controls (the gun is on your left controller).");
+        g_leftyTextHold = false;
+    }
     SectionHead("GESTURES");
     {
         static const char *const kG[][2] = {
@@ -760,8 +777,10 @@ void SynthUi() {
         const char *t = "BLOOD DRAGON VR";
         ImVec2 ts = TextSize(g_fTitle, t);
         GlowText(dl, g_fTitle, FontPx(g_fTitle), ImVec2(36, 30), kPink, t, 1.6f);
-        const char *s = *VrLeftHanded() ? "SETTINGS  //  LEFT-HANDED" : "SETTINGS";
+        g_leftyTextHold = true;  // mroom1: the title says what it says
+        const char *s = XrLefty() ? "SETTINGS  //  LEFT-HANDED" : "SETTINGS";
         GlowText(dl, g_fBody, FontPx(g_fBody), ImVec2(36 + ts.x + 26, 30 + ts.y - TextSize(g_fBody, s).y - 6), kCyan, s, 0.8f);
+        g_leftyTextHold = false;
     }
     // the four pages, the debug menu and close
     static const char *const kPages[4] = {"GRAPHICS", "VR", "GUNS", "CONTROLS"};
