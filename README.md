@@ -5,7 +5,7 @@ through OpenXR, motion-controlled guns, VR hands and arms, two-handed aiming, ri
 arrows, throwing, holsters on your body, the cyber-eye, slow motion, a synthwave VR settings menu and
 plenty more.
 
-**Version 0.74 BETA** (mod build bd175). Beta, like its author.
+**Version 0.75 BETA** (mod build bd183). Beta, like its author.
 
 Vibe coded with Claude by the submissive lab-rat DrGonzaga.
 
@@ -33,12 +33,12 @@ Vibe coded with Claude by the submissive lab-rat DrGonzaga.
 
 ## Install (download)
 
-Download `BloodDragonVR-v0.74-BETA.zip` from [Releases](https://github.com/DrGonzaga/blood-dragon-vr/releases) or Nexus Mods and unzip it.
+Download `BloodDragonVR-v0.75-BETA.zip` from [Releases](https://github.com/DrGonzaga/blood-dragon-vr/releases) or Nexus Mods and unzip it.
 
 **With Setup (easiest)**
 
 1. Close the game.
-2. Run `BloodDragonVR-Setup-v0.74-BETA.exe`. It is not code-signed, so Windows may say
+2. Run `BloodDragonVR-Setup-v0.75-BETA.exe`. It is not code-signed, so Windows may say
    "Windows protected your PC": click **More info**, then **Run anyway**, then **Yes** on the
    administrator prompt.
 3. Choose **Install**, check the game folder it found (it asks Steam), and press **INSTALL NOW**.
@@ -112,7 +112,7 @@ Open PowerShell as administrator and run `wsl --install -d Ubuntu`, restart if a
 Output: `mod/build/fc3vr.dll` (about 4 MB). `NAME` is just the name written on the first line of the
 mod's log, so you can tell builds apart. `make clean` starts again from scratch.
 
-To reproduce the released v0.74 BETA exactly, use `NAME=bd175-check1`: the result is byte-for-byte
+To reproduce the released v0.75 BETA exactly, use `NAME=bd183-hudbtn1`: the result is byte-for-byte
 identical to the released `dinput8.dll` except the link timestamps in the PE headers.
 
 ### 5. Build the installer (optional)
@@ -125,8 +125,8 @@ identical to the released `dinput8.dll` except the link timestamps in the PE hea
 Output: `installer/out/BloodDragonVR-Setup-my-build.exe` and the release zip
 `installer/release/BloodDragonVR-my-build.zip`. The release itself was built with:
 
-    sh build.sh v0.74-BETA ../mod/build/fc3vr.dll src/default-fc3vr.ini pictures "v0.74 BETA (bd175)"
-    sh make_release.sh v0.74-BETA bd175
+    sh build.sh v0.75-BETA ../mod/build/fc3vr.dll src/default-fc3vr.ini pictures "v0.75 BETA (bd183)"
+    sh make_release.sh v0.75-BETA bd183
 
 `build.sh` embeds the DLL, the default settings (`src/default-fc3vr.ini` with the forced values in
 `src/shipped-overrides.txt`, applied by `make_ini.py`), every file in `pictures/`, the VR prompt texts (`prompts/bdvr-prompts.txt`) and a PDF made from
@@ -173,6 +173,27 @@ Quickest start: run Setup and choose **Check my PC**. It checks most of the step
 6. Does the game start without the mod? Open `bin\fc3vr.ini` and under `[bd]` set `Engine=0` (flat picture, VR hooks off). If it still crashes, the cause is the game or the PC, not the mod: check overlays again, and in Steam or Ubisoft Connect verify the game files, then run Setup again. Set `Engine=1` afterwards.
 7. Steam copy stuck at the Ubisoft splash screen or "Game installation not found": run Setup and choose Repair Steam registration.
 8. Still stuck? Tell us. Run Setup and choose Make a problem report: it puts one text file on your desktop with your PC, headset runtime and the end of the log. Open [New issue](https://github.com/DrGonzaga/blood-dragon-vr/issues/new/choose), pick the bug report, and drag that file (and `bin\fc3vr.log`, zipped if it is big) into the form. A GitHub account is free.
+
+### Ask an AI assistant to walk you through it
+
+An AI assistant (ChatGPT, Claude, Copilot, Gemini...) can take you through the steps above one at a time. Run Setup and choose **Ask an AI for help**: it copies this question for you. Or copy it from here. Paste it into the assistant, fill in the parts in [square brackets] and attach your problem report (Setup > Make a problem report). AI assistants can be wrong: never turn off your antivirus completely and never paste commands it gives you.
+
+```text
+I'm trying to get the Blood Dragon VR mod working on my Windows PC. It's a free VR mod for the game Far Cry 3 Blood Dragon: https://github.com/DrGonzaga/blood-dragon-vr
+I'm not a technical person, so please keep it simple.
+
+What happens: [the game won't start / it starts but stays flat on the monitor / it crashes at start-up / something else: describe it]
+My headset: [e.g. Quest 3], connected with [e.g. Virtual Desktop / Quest Link / SteamVR]
+My copy of the game is on: [Steam / Ubisoft Connect]
+I've attached my problem report (Setup > Make a problem report puts it on my desktop) and any screenshots of error messages.
+
+Please:
+1. Read my report and the mod's troubleshooting steps here: https://github.com/DrGonzaga/blood-dragon-vr#wont-start-stays-flat-or-crashes-at-start-up. Then tell me the most likely cause in one or two sentences.
+2. Walk me through the fix one step at a time: exactly where to click and what to type. Wait for me to say "done" or send a screenshot before giving the next step.
+3. Use the mod's own Setup first (Check my PC, Install, Repair Steam registration) before any manual change.
+4. Keep my PC safe. Don't have me turn off my antivirus, Windows Security or the firewall altogether; only allow the one Blood Dragon VR file if it was blocked. Only download the mod from its GitHub Releases page. Don't give me scripts or commands to paste. For every change, tell me how to undo it.
+5. If we can't fix it, help me write a short bug report for https://github.com/DrGonzaga/blood-dragon-vr/issues/new/choose with my problem report attached.
+```
 
 ### Playing offline (Ubisoft Connect)
 

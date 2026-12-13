@@ -103,6 +103,8 @@ static const char *const kInNames[kInCount] = {"A", "B", "X", "Y", "L grip", "R 
                                                "R thumbstick down", "L thumbrest", "R thumbrest"};
 static bool g_swapSticks;               // swapstick1: [buttons] SwapSticks
 static const char *InName(int in) {  // with the sticks swapped, turning is on the left thumbstick
+    // mroom1: these names are the mod's (mirrored) hands; they are turned to the real controls where the text is shown
+    // (the menu's text filter, lefty.cpp)
     if (g_swapSticks && in == kInStickUp) return "L thumbstick up";
     if (g_swapSticks && in == kInStickDown) return "L thumbstick down";
     return in >= 0 && in < kInCount ? kInNames[in] : "?";  // namefix1: was calling itself (endless, froze the Controls page)
@@ -131,7 +133,8 @@ int InputMapCount() { return kInCount; }
 const char *InputMapName(int i) { return i >= 0 && i < kInCount ? InName(i) : ""; }
 int *InputMap(int i) { return &g_map[i < 0 || i >= kInCount ? 0 : i]; }
 int InputOutputCount() { return kOutCount; }
-const char *InputOutputName(int o) { return o >= 0 && o < kOutCount ? kOutNames[o] : "?"; }
+// mroom1: the game pad is not mirrored: its names are turned once here, so the menu's text filter turns them back
+const char *InputOutputName(int o) { return o >= 0 && o < kOutCount ? LeftyPre(kOutNames[o]) : "?"; }
 void InputMapDefaults() { memcpy(g_map, kInDefaults, sizeof g_map); }
 
 static const wchar_t *const kInKeys[kInCount] = {L"A", L"B", L"X", L"Y", L"LeftGrip", L"RightGrip", L"LeftStickClick",
@@ -586,14 +589,29 @@ static void Mix(const VrPad &p, XINPUT_GAMEPAD &g, bool stickUp, bool stickDown)
                                      paused ? "are the pad's B / X" : "as on the Buttons page");
             s_pWas = paused;
         }
-        bool bD = in[kInB] > 0.5f, xD2 = in[kInX] > 0.5f;
+        // mroom1: left-handed, the pad came swapped (the real B is our Y, the real X our A, the real A our X, the real Y
+        // our B), so in the game's menus all four real face buttons press their own pad button, matching the pictures.
+        const bool lefty = XrLefty();
+        const int iB = lefty ? kInY : kInB, iX = lefty ? kInA : kInX;
+        bool bD = in[iB] > 0.5f, xD2 = in[iX] > 0.5f;
         if (bD && !s_bW) s_bMenu = paused;
         if (!bD) s_bMenu = false;
         if (xD2 && !s_xW) s_xMenu = paused;
         if (!xD2) s_xMenu = false;
         s_bW = bD, s_xW = xD2;
-        if (s_bMenu) map[kInB] = kOutB;
-        if (s_xMenu) map[kInX] = kOutX;
+        if (s_bMenu) map[iB] = kOutB;
+        if (s_xMenu) map[iX] = kOutX;
+        {
+            static bool s_aMenu, s_yMenu, s_aW, s_yW;
+            bool aD = lefty && in[kInX] > 0.5f, yD = lefty && in[kInB] > 0.5f;
+            if (aD && !s_aW) s_aMenu = paused;
+            if (!aD) s_aMenu = false;
+            if (yD && !s_yW) s_yMenu = paused;
+            if (!yD) s_yMenu = false;
+            s_aW = aD, s_yW = yD;
+            if (s_aMenu) map[kInX] = kOutA;
+            if (s_yMenu) map[kInB] = kOutY;
+        }
     }
     for (int i = 0; i < kInCount; ++i) {
         int o = map[i];
@@ -649,6 +667,16 @@ static void Mix(const VrPad &p, XINPUT_GAMEPAD &g, bool stickUp, bool stickDown)
 static const char *const kInShort[kInCount] = {"A", "B", "X", "Y", "L GRIP", "R GRIP", "L-STICK CLICK", "R-STICK CLICK", "MENU",
                                                "L GRIP + MENU", "R GRIP + MENU", "LT", "RT", "R-STICK UP", "X + Y", "A + B",
                                                "R-STICK DOWN", "L THUMBREST", "R THUMBREST"};
+// mroom1 (FC3 lefty1): the same for the real controls when left-handed (the game's own HUD shows these, not the menu's filter)
+static const char *const kInShortL[kInCount] = {"X", "Y", "A", "B", "R GRIP", "L GRIP", "R-STICK CLICK", "L-STICK CLICK", "MENU",
+                                                "R GRIP + MENU", "L GRIP + MENU", "RT", "LT", "L-STICK UP", "A + B", "X + Y",
+                                                "L-STICK DOWN", "R THUMBREST", "L THUMBREST"};
+static const char *ShortName(int in) {
+    const bool lefty = XrLefty();
+    if (g_swapSticks && in == kInStickUp) return lefty ? "R-STICK UP" : "L-STICK UP";
+    if (g_swapSticks && in == kInStickDown) return lefty ? "R-STICK DOWN" : "L-STICK DOWN";
+    return (lefty ? kInShortL : kInShort)[in];
+}
 static void LabelFor(const int *m, int out, bool grips, char *b, int n) {
     b[0] = 0;
     static const int order[] = {kInA, kInB, kInX, kInY, kInRT, kInLT, kInLClick, kInRClick, kInStickUp, kInStickDown,
@@ -656,9 +684,7 @@ static void LabelFor(const int *m, int out, bool grips, char *b, int n) {
     int k = 0;
     for (int in : order) {
         if (m[in] != out || (!grips && (in == kInLGrip || in == kInRGrip)) || k >= 2) continue;
-        const char *nm = kInShort[in];
-        if (g_swapSticks && in == kInStickUp) nm = "L-STICK UP";
-        if (g_swapSticks && in == kInStickDown) nm = "L-STICK DOWN";
+        const char *nm = ShortName(in);
         if (k++) strncat(b, " OR ", n - strlen(b) - 1);
         strncat(b, nm, n - strlen(b) - 1);
     }
@@ -680,16 +706,19 @@ bool InputTokenLabel(const wchar_t *tok, int tn, wchar_t *out, int outn) {
         if (_stricmp(e.t, t8)) continue;
         char now[64], ship[64];
         if (e.kind == 2) {
-            snprintf(now, sizeof now, "%s", kInShort[g_throwIn]), snprintf(ship, sizeof ship, "X");
+            snprintf(now, sizeof now, "%s", ShortName(g_throwIn)), snprintf(ship, sizeof ship, "%s", ShortName(kInX));
             if (g_xMode != 0) return false;
         } else if (e.kind == 3) {
-            snprintf(now, sizeof now, "%s / %s", ZoomName(g_zoomBtn[0]), ZoomName(g_zoomBtn[1])), snprintf(ship, sizeof ship, "A / X");
+            snprintf(now, sizeof now, "%s / %s", LeftyBtn(ZoomName(g_zoomBtn[0])), LeftyBtn(ZoomName(g_zoomBtn[1]))),
+                snprintf(ship, sizeof ship, "%s", LeftyBtn("A / X"));  // mroom1: real buttons when left-handed
         } else {
             int o = e.o < 0 ? g_hbOut : e.o;
             LabelFor(e.kind ? g_vmap : g_map, o, e.kind == 1, now, sizeof now);
             LabelFor(kShip, o, e.kind == 1, ship, sizeof ship);
             if (e.o < 0 && g_hbOut != kOutA) ship[0] = 0;  // the handbrake button was changed: always follow
         }
+        // mroom1: left-handed, "now" and "ship" are both the real controls' names, so an unchanged binding still keeps the
+        // prompts file's own (translated) name, which prompts.cpp turns for the real hands in its language
         if (!strcmp(now, ship) || !now[0]) return false;
         MultiByteToWideChar(CP_UTF8, 0, now, -1, out, outn);
         return true;
@@ -755,6 +784,8 @@ static bool StickCrouch(const VrPad &p, bool onFoot) {
 
 static volatile DWORD g_padXT;  // reloadglass1
 DWORD InputPadXTime() { return g_padXT; }
+static volatile bool g_sprintNow;  // sightfollow2: the game is sprinting (stick clicked since it last centred)
+bool InputSprinting() { return g_sprintNow; }
 static DWORD WINAPI HookGetState(DWORD user, XINPUT_STATE *st) {
     DWORD r;
     if (!g_verboseLog) {
@@ -853,6 +884,7 @@ static DWORD WINAPI HookGetState(DWORD user, XINPUT_STATE *st) {
         // when the game is sprinting, i.e. sprint (stick click) was pressed since the stick
         // last came back to the centre. Plain walking goes straight into the slow walk.
         static bool s_face, s_sprint;
+        g_sprintNow = s_sprint;  // sightfollow2
         static DWORD s_faceT;
         bool moving = fabsf(p.lx) > 0.15f || fabsf(p.ly) > 0.15f;
         if (!moving) s_sprint = false;

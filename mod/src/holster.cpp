@@ -365,9 +365,9 @@ bool WristFrame(float c[6][3], bool *seen, bool shown) {  // slowmo1: 6 (5 the c
         float lim = cosf((g_wGlance + (shown ? 10.f : 0.f)) * d2r);
         float facing = n[0] * th[0] + n[1] * th[1] + n[2] * th[2];
         float gaze = hm[2] * th[0] + hm[6] * th[1] + hm[10] * th[2];
-        // palmup1: the palm's way is the controller's +x for the left hand (OpenXR grip: out of the left palm); in
-        // left-handed play this hand is the right controller, whose palm is -x. Space y is up.
-        float palm = (*VrLeftHanded() ? -1.f : 1.f) * m[4];
+        // palmup1: the palm's way is the controller's +x for the left hand (OpenXR grip: out of the left palm). Space y is
+        // up. (mroom1: left-handed, the mirrored room's left hand is the right controller's mirror image: +x again.)
+        float palm = m[4];
         float plim = cosf((g_wPalmUp + (shown ? 10.f : 0.f)) * d2r);
         *seen = facing > lim && gaze > lim && (g_wPalmUp >= 179.f || palm > plim);
     }

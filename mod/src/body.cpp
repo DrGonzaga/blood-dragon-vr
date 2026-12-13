@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
 
 #include "fc3vr.h"
 
@@ -96,12 +97,176 @@ bool Skip(UINT count, UINT start, INT base) {
     return false;
 }
 
+// mroom1 (DrGonzaga 5 Dec, left-handed mode; FC3 lefty1): the arms and everything held are mirror images then (their
+// matrices have the other handedness), and the game culls by each model's own winding: a mirror image comes out inside
+// out. Those draws are drawn TWO-SIDED (the game's rasterizer state with culling off: right for either handedness, so a
+// wrong guess costs a few pixels, never a wrong picture):
+//   - the saved hand / arm draws (g_shown), whenever left-handed;
+//   - every draw whose world matrix (vertex shader buffer 0, rows 0-2) is a mirror image. Those are learnt by signature:
+//     a few draws each frame (every 127th, from a random start; every 3rd for a moment after the held thing changes) get
+//     the first 48 bytes of their buffer copied on the GPU into a small read-back buffer, read two frames later without
+//     waiting. A draw seen mirrored stays two-sided for the session (cleared on a switch).
+// Cost: left-handed only; a set lookup per draw, ~50 tiny GPU copies a frame. [vr] LeftHandedTwoSided=1 draws everything
+// two-sided instead (a test: if the gun still looks inside out, the world-matrix guess is wrong for Blood Dragon).
+bool g_lefty, g_leftyAll;  // this frame (set at Present)
+Set g_flip;                // draws seen with a mirrored world matrix
+const int kSamp = 1024, kRing = 4, kFlipMax = 6000;
+struct LeftyRing {
+    ID3D11Buffer *buf;
+    unsigned long long *sig;
+    int n, age;  // age: Presents since it was filled (0 = free)
+} g_lr[kRing];
+int g_lrCur = -1, g_lStride = 127, g_lPhase, g_lDraw, g_lBoost, g_lNew, g_lTwo;
+bool g_lBad, g_lFull;
+struct RsPair { ID3D11RasterizerState *from, *to; } g_rs2[64];
+int g_nrs2;
+
+void LeftySample(ID3D11DeviceContext *c, unsigned long long sg) {
+    if (g_lrCur < 0 || (g_lDraw++ % g_lStride) != g_lPhase) return;
+    LeftyRing &r = g_lr[g_lrCur];
+    if (r.n >= kSamp || g_flip.Has(sg)) return;
+    ID3D11Buffer *b = nullptr;
+    c->VSGetConstantBuffers(0, 1, &b);
+    if (!b) return;
+    D3D11_BUFFER_DESC d;
+    b->GetDesc(&d);
+    if (d.ByteWidth >= 48) {
+        const D3D11_BOX bx = {0, 0, 0, 48, 1, 1};
+        c->CopySubresourceRegion(r.buf, 0, (UINT)r.n * 48, 0, 0, b, 0, &bx);
+        r.sig[r.n++] = sg;
+    }
+    b->Release();
+}
+// The game's rasterizer state with culling off, bound; the game's own is handed back for LeftyTwoSidedEnd.
+ID3D11RasterizerState *LeftyTwoSidedBegin(ID3D11DeviceContext *c) {
+    ID3D11RasterizerState *rs = nullptr;
+    c->RSGetState(&rs);
+    ID3D11RasterizerState *to = nullptr;
+    for (int i = 0; i < g_nrs2 && !to; ++i)
+        if (g_rs2[i].from == rs) to = g_rs2[i].to;
+    if (!to && g_nrs2 < 64) {
+        D3D11_RASTERIZER_DESC d = {D3D11_FILL_SOLID, D3D11_CULL_BACK, FALSE, 0, 0.0f, 0.0f, TRUE, FALSE, FALSE, FALSE};  // the default state
+        if (rs) rs->GetDesc(&d);
+        d.CullMode = D3D11_CULL_NONE;
+        ID3D11Device *dev = nullptr;
+        c->GetDevice(&dev);
+        if (dev && SUCCEEDED(dev->CreateRasterizerState(&d, &to)) && to) {
+            if (rs) rs->AddRef();  // the key stays alive, so its address can't come back as another state
+            g_rs2[g_nrs2].from = rs, g_rs2[g_nrs2++].to = to;
+        } else to = nullptr;
+        if (dev) dev->Release();
+    }
+    if (to) c->RSSetState(to), ++g_lTwo;
+    return rs;
+}
+void LeftyTwoSidedEnd(ID3D11DeviceContext *c, ID3D11RasterizerState *rs) {
+    c->RSSetState(rs);
+    if (rs) rs->Release();
+}
+// Present (render thread): read what is ready, start the next frame's samples.
+void LeftyPresent() {
+    const bool on = XrLefty();
+    if (on != g_lefty) {
+        g_lefty = on, g_flip.Clear(), g_lBoost = on ? 30 : 0, g_lFull = false;
+        for (auto &r : g_lr) r.n = r.age = 0;
+        if (on) {
+            wchar_t ini[MAX_PATH];
+            IniPath(ini);
+            g_leftyAll = GetPrivateProfileIntW(L"vr", L"LeftHandedTwoSided", 0, ini) != 0;
+        }
+        Log("body: left-handed drawing %s%s", on ? "on: the arms and mirrored models are drawn two-sided" : "off", on && g_leftyAll ? " (EVERYTHING two-sided: [vr] LeftHandedTwoSided=1)" : "");
+    }
+    g_lrCur = -1;
+    if (!on || g_lBad || g_leftyAll || !g_ctx) return;
+    if (!g_flip.v) g_flip.Init();
+    for (auto &r : g_lr) {
+        if (!r.age) continue;
+        if (++r.age < 3) continue;
+        D3D11_MAPPED_SUBRESOURCE m;
+        HRESULT hr = g_ctx->Map(r.buf, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING && r.age < 12) continue;
+        if (SUCCEEDED(hr)) {
+            const float *f = (const float *)m.pData;
+            float gm[16];
+            const bool haveGun = GunAttachPose(gm);
+            for (int i = 0; i < r.n; ++i, f += 12) {
+                const float *a = f, *b = f + 4, *cc = f + 8;
+                const float det = a[0] * (b[1] * cc[2] - b[2] * cc[1]) - a[1] * (b[0] * cc[2] - b[2] * cc[0]) + a[2] * (b[0] * cc[1] - b[1] * cc[0]);
+                const float l = sqrtf((a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) * (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]) * (cc[0] * cc[0] + cc[1] * cc[1] + cc[2] * cc[2]));
+                if (!(l > 1e-12f) || !(det < -0.5f * l) || !g_flip.Add(r.sig[i])) continue;
+                ++g_lNew;
+                // is it the gun itself? (its turn, as rows or as columns: the log then shows the guess holds)
+                float er = 9, ec = 9;
+                if (haveGun) {
+                    er = ec = 0;
+                    for (int x = 0; x < 3; ++x)
+                        for (int y = 0; y < 3; ++y) er += fabsf(f[x * 4 + y] - gm[x * 4 + y]), ec += fabsf(f[x * 4 + y] - gm[y * 4 + x]);
+                }
+                static int s_logs;
+                if (s_logs < 60) ++s_logs, Log("body: left-handed: draw %016llx is a mirror image (two-sided from now)%s", r.sig[i], er < 0.15f || ec < 0.15f ? ": the gun in your hand" : "");
+            }
+            g_ctx->Unmap(r.buf, 0);
+        }
+        r.n = r.age = 0;
+    }
+    if (g_flip.n >= kFlipMax && !g_lFull) {  // (BD guard: buffer 0 is then probably not a world matrix for most draws)
+        g_lFull = true;
+        Log("body: left-handed: %d mirrored draws known, no more are learnt (if models look inside out, set [vr] LeftHandedTwoSided=1)", g_flip.n);
+    }
+    static DWORD s_t;
+    DWORD now = GetTickCount();
+    if (now - s_t > 20000) {
+        if (s_t) LogV("body: left-handed: %d mirrored draws known (%d new), %d two-sided draws in 20 s", g_flip.n, g_lNew, g_lTwo);
+        s_t = now, g_lNew = g_lTwo = 0;
+    }
+    if (g_lFull) return;
+    for (int k = 0; k < kRing; ++k) {
+        LeftyRing &r = g_lr[k];
+        if (r.age) continue;
+        if (!r.buf) {
+            ID3D11Device *dev = nullptr;
+            g_ctx->GetDevice(&dev);
+            D3D11_BUFFER_DESC d = {};
+            d.ByteWidth = kSamp * 48, d.Usage = D3D11_USAGE_STAGING, d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            r.sig = (unsigned long long *)VirtualAlloc(nullptr, kSamp * 8, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (!dev || !r.sig || FAILED(dev->CreateBuffer(&d, nullptr, &r.buf))) r.buf = nullptr, g_lBad = true;
+            if (dev) dev->Release();
+            if (g_lBad) {
+                Log("body: left-handed: no read-back buffer; mirrored models are not learnt (set [vr] LeftHandedTwoSided=1)");
+                return;
+            }
+        }
+        g_lrCur = k, r.n = 0, r.age = 1;
+        g_lStride = g_lBoost > 0 ? 3 : 127;
+        if (g_lBoost > 0) --g_lBoost;
+        g_lPhase = rand() % g_lStride, g_lDraw = 0;
+        break;
+    }
+}
+// mroom1: the draw two-sided while it is made, left-handed (the game's own state put back after)
+struct TwoSided {
+    ID3D11DeviceContext *c = nullptr;
+    ID3D11RasterizerState *rs = nullptr;
+    bool on = false;
+    TwoSided(ID3D11DeviceContext *ctx, UINT n, UINT s, INT b) {
+        if (!g_lefty || ctx != g_ctx || g_inPresent) return;
+        const unsigned long long sg = Sig(n, s, b);
+        LeftySample(ctx, sg);
+        if (g_leftyAll || g_flip.Has(sg) || g_shown.Has(sg)) c = ctx, rs = LeftyTwoSidedBegin(ctx), on = true;
+    }
+    ~TwoSided() {
+        if (on) LeftyTwoSidedEnd(c, rs);
+    }
+};
+
 void STDMETHODCALLTYPE HDI(ID3D11DeviceContext *c, UINT n, UINT s, INT b) {
     if (c == g_ctx && Skip(n, s, b)) return;
+    TwoSided two(c, n, s, b);  // mroom1
     o_di(c, n, s, b);
 }
 void STDMETHODCALLTYPE HDII(ID3D11DeviceContext *c, UINT n, UINT inst, UINT s, INT b, UINT si) {
     if (c == g_ctx && Skip(n, s, b)) return;
+    TwoSided two(c, n, s, b);  // mroom1
     o_dii(c, n, inst, s, b, si);
 }
 void STDMETHODCALLTYPE HIB(ID3D11DeviceContext *c, ID3D11Buffer *ib, DXGI_FORMAT f, UINT off) {
@@ -208,7 +373,12 @@ void BodyHookContext(ID3D11DeviceContext *ctx) {
     Log("body: draw hooks %s, %d body draws saved (hide %s)", ok ? "installed" : "NOT installed", g_nsaved,
         g_hideOn ? "on" : "off");
 }
-void BodyPresent(bool in) { g_inPresent = in; }
+// mroom1 (gunattach.cpp): what is held changed: look harder for mirrored draws for a moment
+void BodyLeftyBoost() { g_lBoost = 30; }
+void BodyPresent(bool in) {
+    if (in) LeftyPresent();  // mroom1
+    g_inPresent = in;
+}
 
 // Called by the menu every frame it is drawn.
 void BodyTick() {

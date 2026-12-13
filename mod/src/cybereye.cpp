@@ -43,7 +43,7 @@ bool AtHead() {
     float hm[16], head[3], m[16], hand[3];
     if (!EngineHeadPose(hm, head) || !HeadtrackHandRaw(0, m, hand)) return false;
     float d2 = 0, h2 = 9;
-    const float side = *VrLeftHanded() ? -0.07f : 0.07f;  // lefty1: the right temple, for the right hand
+    const float side = 0.07f;  // (mroom1: left-handed, the mirrored room makes this the right temple and the right hand by itself)
     for (int i = 0; i < 3; ++i) {
         float c = head[i] - hm[i * 4 + 0] * side, d = hand[i] - c;
         d2 += d * d;

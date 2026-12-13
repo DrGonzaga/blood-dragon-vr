@@ -268,6 +268,29 @@ LONGLONG Qpc() {
     return t.QuadPart;
 }
 
+// mroom1 (DrGonzaga 5 Dec, "a proper left handed mode"; FC3 lefty1): everything this file is handed in the world
+// (controllers, head, our gun) is, in left-handed mode, the real place of a MIRROR-IMAGE frame (xr.cpp / engine.cpp), while
+// the game's bones and the player's matrix are not mirrored. Mixing the two breaks every rule here that is built with a
+// cross product or a side sign. So the arms are worked out in the mirrored world, where everything is an ordinary
+// right-handed build: the inputs are reflected in the play space's middle plane (g_mirP, g_mirN; from gunattach each
+// frame, HandsMirror), the player there is the mirror player (Sm * P * Mw, an ordinary matrix again: Sm = the model's own
+// left / right flip), the unchanged right-handed code runs (ApplyCore), and the bones it wrote are flipped left / right in
+// model space on the way out (b * Sm), which lands them on their real places as a mirror image (body.cpp draws those
+// two-sided). Smoothing, learnt holds and saved places therefore mean the same in both modes. Right-handed: untouched.
+// Replaces bd122's lefty2 (arm bones swapped with their twins).
+bool g_lefty;
+float g_mirP[3], g_mirN[3] = {1, 0, 0};
+float g_playerReal[16], g_camReal[3];
+inline void MirV(float *v) {  // reflect a direction
+    const float d = 2 * (v[0] * g_mirN[0] + v[1] * g_mirN[1] + v[2] * g_mirN[2]);
+    v[0] -= d * g_mirN[0], v[1] -= d * g_mirN[1], v[2] -= d * g_mirN[2];
+}
+inline void MirPt(float *p) {  // reflect a point
+    const float d = 2 * ((p[0] - g_mirP[0]) * g_mirN[0] + (p[1] - g_mirP[1]) * g_mirN[1] + (p[2] - g_mirP[2]) * g_mirN[2]);
+    p[0] -= d * g_mirN[0], p[1] -= d * g_mirN[1], p[2] -= d * g_mirN[2];
+}
+inline void MirM(float *m) { MirV(m), MirV(m + 4), MirV(m + 8), MirPt(m + 12); }  // 4x4: three axes and a place
+
 // 4x4, rows right / forward / up / position (the game's layout), row vectors: world = model * object.
 void Mul(const float *a, const float *b, float *o) {
     float t[16];
@@ -824,7 +847,6 @@ static bool EmptyGameAnim(BYTE *bones, int n) {
     return s_anim;
 }
 
-bool g_coreWrote;  // lefty2: ApplyCore moved the arms this call
 void ApplyCore(BYTE *comp, BYTE *bones, int n) {
     if (!g_on || CyberEyeOn() /* cybereye1: the game's own arms on the flat screen */ || !g_frameOk || !BodyAnyShown() || GetTickCount() - g_frameTick > 60) return;
     int gb = g_frameBone;
@@ -1272,180 +1294,53 @@ void ApplyCore(BYTE *comp, BYTE *bones, int n) {
             Shrink(m, keep);
         }
     }
+    // mroom1: out of the mirrored world: every bone written above is flipped left / right in model space (b * Sm), so with
+    // the real player matrix it is drawn at its real place as a mirror image. Before g_wrote is taken (it must be what the
+    // table holds now). Arm roots: 48 right, 17 left (the same in both games).
+    if (g_lefty)
+        for (int i = 0; i < n; ++i) {
+            float *m = (float *)(bones + i * kEntry + 0x10);
+            if (g_saved ? !memcmp(m, g_saved[i], 64) : !(Under(bones, n, i, 48) || Under(bones, n, i, 17))) continue;  // only bones we changed
+            m[0] = -m[0], m[4] = -m[4], m[8] = -m[8], m[12] = -m[12];
+        }
     memcpy(g_wrote, anchor, 64), g_wroteBone = gb;
     *(BYTE *)(comp + 0x8c) |= 3;  // needs resolving (as the game's own bone writers set it)
     g_liveTick = GetTickCount();
     InterlockedIncrement(&g_applied);
-    g_coreWrote = true;
 }
 
-// lefty2 (DrGonzaga 22 Nov, bd122 left-handed test: "it switched arms around - I was hoping just to mirror the
-// poses"). In left-handed mode the gun is on the left controller; bd122 put the model's RIGHT arm on it (crossed
-// over) and the model's left arm on the right controller. Now the whole arm solve is done in a mirror world and
-// the result mirrored back, so the model's LEFT hand holds the gun exactly as the right hand would hold the
-// mirrored gun (same grip, fingers mirrored), and the model's right hand is the free hand:
-//   1. mirror plane: through the eye, across the body's right axis (the head data is then unchanged by it);
-//   2. the gun pose and both controller frames are mirrored into that world (each turned about its own sideways
-//      axis so it stays a proper turn: a left controller becomes a right one), and the normal right-handed solve
-//      runs on them;
-//   3. every arm bone is swapped with its twin on the other arm and mirrored back: B' = C * twin * (P * Mirror * P^-1),
-//      where C flips the bone axes the skeleton's two sides differ in. C is worked out once from the skeleton
-//      itself (each bone's offset from its parent, left against right) and logged; if the two sides don't pair
-//      up as mirror images, nothing is mirrored (bd122's behaviour) and the log says so.
-// [vr] LeftHandedMirrorArms (1) switches it off.
-bool g_mirArms = true;
-int g_mirState;     // 0 not worked out, 1 ready, -1 not possible
-float g_mirC[3];    // C's row signs
-int g_twin[kMaxBones];  // the other arm's bone (-1 none)
-
-int TwinOf(int i) {
-    if (i >= 48 && i <= 73) return i - 31;
-    if (i >= 75 && i <= 79) return i - 32;
-    if (i >= 17 && i <= 42) return i + 31;
-    if (i >= 43 && i <= 47) return i + 32;
-    return -1;
-}
-void LocalOff(BYTE *bones, int c, int p, float *o) {  // bone c's place in bone p's frame
-    const float *mc = (const float *)(bones + c * kEntry + 0x10), *mp = (const float *)(bones + p * kEntry + 0x10);
-    float d[3] = {mc[12] - mp[12], mc[13] - mp[13], mc[14] - mp[14]};
-    for (int k = 0; k < 3; ++k) {
-        const float *r = mp + 4 * k;
-        float l2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-        o[k] = l2 > 1e-8f ? (d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / l2 : 0;
-    }
-}
-bool MirrorReady(BYTE *bones, int n) {
-    if (g_mirState) return g_mirState > 0;
-    auto Par = [&](int b) { return *(int *)(bones + b * kEntry + 4); };
-    int pairs = 0, bad = 0, votes[3][2] = {};
-    for (int i = 0; i < n; ++i) g_twin[i] = -1;
-    for (int i = 48; i <= 79; ++i) {
-        if (i == 74) continue;
-        int j = TwinOf(i);
-        if (j < 0 || j >= n) continue;
-        if (i == 48 ? Par(17) != Par(48) : TwinOf(Par(i)) != Par(j)) { ++bad; continue; }
-        g_twin[i] = j, g_twin[j] = i, ++pairs;
-        if (i == 48) continue;
-        float a[3], b[3];
-        LocalOff(bones, i, Par(i), a), LocalOff(bones, j, Par(j), b);
-        float la = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), lb = sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
-        if (la < 0.003f || fabsf(la - lb) > 0.15f * la + 0.003f) continue;
-        for (int k = 0; k < 3; ++k)
-            if (fabsf(a[k]) > 0.3f * la && fabsf(b[k]) > 0.3f * lb) ++votes[k][a[k] * b[k] > 0 ? 0 : 1];
-    }
-    int known = 0, unknown = -1;
-    for (int k = 0; k < 3; ++k) {
-        int same = votes[k][0], flip = votes[k][1], tot = same + flip;
-        if (tot >= 3 && (same >= 0.85f * tot || flip >= 0.85f * tot)) g_mirC[k] = same > flip ? 1.f : -1.f, ++known;
-        else g_mirC[k] = 0, unknown = k;
-    }
-    if (known == 2) {  // the third follows: C must flip an odd number of axes (a mirror)
-        float p = 1;
-        for (int k = 0; k < 3; ++k)
-            if (k != unknown) p *= g_mirC[k];
-        g_mirC[unknown] = -p;
-        ++known;
-    }
-    bool ok = pairs >= 30 && bad <= 2 && known == 3 && g_mirC[0] * g_mirC[1] * g_mirC[2] < 0;
-    g_mirState = ok ? 1 : -1;
-    Log("hands: left-handed arms %s: %d bone pairs (%d did not pair), axis flips %+.0f %+.0f %+.0f (votes x %d/%d, y %d/%d, z %d/%d)",
-        ok ? "MIRRORED (lefty2)" : "can't be mirrored, the arms stay as in bd122", pairs, bad, g_mirC[0], g_mirC[1], g_mirC[2],
-        votes[0][0], votes[0][1], votes[1][0], votes[1][1], votes[2][0], votes[2][1]);
-    return ok;
-}
-// The mirror (4x4, row vectors) through point e across unit normal nrm.
-void MirrorMat(const float *e, const float *nrm, float *M) {
-    float d = e[0] * nrm[0] + e[1] * nrm[1] + e[2] * nrm[2];
-    for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 3; ++c) M[r * 4 + c] = (r == c ? 1.f : 0.f) - 2 * nrm[r] * nrm[c];
-        M[r * 4 + 3] = 0, M[12 + r] = 2 * d * nrm[r];
-    }
-    M[15] = 1;
-}
-void MirVec(const float *v, const float *nrm, float *o) {
-    float d = v[0] * nrm[0] + v[1] * nrm[1] + v[2] * nrm[2];
-    for (int k = 0; k < 3; ++k) o[k] = v[k] - 2 * d * nrm[k];
-}
-void MirPt(const float *p, const float *e, const float *nrm, float *o) {
-    float d = (p[0] - e[0]) * nrm[0] + (p[1] - e[1]) * nrm[1] + (p[2] - e[2]) * nrm[2];
-    for (int k = 0; k < 3; ++k) o[k] = p[k] - 2 * d * nrm[k];
-}
-
+// mroom1: the arms worked out in the mirrored world (see MirV above). The inputs are swapped for their mirror images for
+// the length of ApplyCore and put back (they are only written on this thread, by gunattach before the skin hook).
 void Apply(BYTE *comp, BYTE *bones, int n) {
-    float nrm[3] = {g_axes[0], g_axes[1], g_axes[2]}, e[3] = {g_eye[0], g_eye[1], g_eye[2]};
-    float nl = sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
-    bool mir = *VrLeftHanded() && g_mirArms && g_headOk && n == 120 && nl > 0.5f && g_frameBone != 20 && MirrorReady(bones, n);
-    if (!mir) {
-        g_coreWrote = false;
-        ApplyCore(comp, bones, n);
-        return;
-    }
-    for (int k = 0; k < 3; ++k) nrm[k] /= nl;
-    // 2. the inputs into the mirror world
-    float gun[16], ctlF[2][9], ctlP[2][3];
-    memcpy(gun, g_gunNow, 64), memcpy(ctlF, g_ctlF, sizeof ctlF), memcpy(ctlP, g_ctlP, sizeof ctlP);
-    {
-        // the gun turned about its own sideways axis (the gun frame's right, from gunattach) and mirrored
-        float ax[9], lat[3], dl[3], l = 0;
-        GunAttachAxesW(ax);
-        memcpy(lat, ax, 12);
-        for (int k = 0; k < 3; ++k) {
-            const float *r = gun + 4 * k;
-            dl[k] = lat[0] * r[0] + lat[1] * r[1] + lat[2] * r[2], l += dl[k] * dl[k];
-        }
-        l = sqrtf(l);
-        if (l < 0.5f) dl[0] = 1, dl[1] = dl[2] = 0, l = 1;
-        for (int k = 0; k < 3; ++k) dl[k] /= l;
-        float G[16];
-        memcpy(G, gun, 64);
-        for (int a = 0; a < 3; ++a) {  // local reflection across dl: row_a' = sum_b (I - 2 dl dl^T)[a][b] row_b
-            float row[3] = {0, 0, 0};
-            for (int b = 0; b < 3; ++b) {
-                float c = (a == b ? 1.f : 0.f) - 2 * dl[a] * dl[b];
-                for (int k = 0; k < 3; ++k) row[k] += c * gun[4 * b + k];
-            }
-            MirVec(row, nrm, G + 4 * a);
-        }
-        MirPt(gun + 12, e, nrm, G + 12);
-        memcpy(g_gunNow, G, 64);
-    }
-    for (int w = 0; w < 2; ++w) {  // controllers: rows right, forward, up; the right row turned back
-        float t[3];
-        MirVec(ctlF[w], nrm, t);
-        for (int k = 0; k < 3; ++k) g_ctlF[w][k] = -t[k];
-        MirVec(ctlF[w] + 3, nrm, g_ctlF[w] + 3), MirVec(ctlF[w] + 6, nrm, g_ctlF[w] + 6);
-        MirPt(ctlP[w], e, nrm, g_ctlP[w]);
-    }
-    g_coreWrote = false;
+    static bool s_was;
+    if (g_lefty != s_was) s_was = g_lefty, g_arm[0].mode = g_arm[1].mode = 0, g_eyeSOk = false;  // (no swoop across the switch)
+    float ipr[16];
+    if (!g_lefty || !InvRigid(g_playerNow, ipr)) return ApplyCore(comp, bones, n);
+    struct Keep { float player[16], gun[16], ctlF[2][9], ctlP[2][3], eye[3], axes[9], cam[3], c4[16], qW[3]; } k;
+    memcpy(k.player, g_playerNow, 64), memcpy(k.gun, g_gunNow, 64), memcpy(k.ctlF, g_ctlF, sizeof k.ctlF), memcpy(k.ctlP, g_ctlP, sizeof k.ctlP);
+    memcpy(k.eye, g_eye, 12), memcpy(k.axes, g_axes, 36), memcpy(k.cam, g_camRef, 12), memcpy(k.c4, g_c4Game, 64), memcpy(k.qW, g_qW, 12);
+    memcpy(g_playerReal, g_playerNow, 64), memcpy(g_camReal, g_camRef, 12);
+    // the mirror player: Sm * P * Mw (model's right axis the other way, then all of it reflected: an ordinary matrix)
+    g_playerNow[0] = -g_playerNow[0], g_playerNow[1] = -g_playerNow[1], g_playerNow[2] = -g_playerNow[2];
+    MirM(g_playerNow);
+    MirM(g_gunNow);  // our gun: a mirror image at its real place -> an ordinary gun in the mirrored world
+    for (int h = 0; h < 2; ++h) MirV(g_ctlF[h]), MirV(g_ctlF[h] + 3), MirV(g_ctlF[h] + 6), MirPt(g_ctlP[h]);
+    MirPt(g_eye), MirV(g_axes), MirV(g_axes + 3), MirV(g_axes + 6), MirPt(g_camRef), MirV(g_qW);  // (qW: walkhands2's offset)
+    Mul(g_c4Game, ipr, g_c4Game), Mul(g_c4Game, g_playerNow, g_c4Game);  // the game's own charge: where the mirror player holds it
     ApplyCore(comp, bones, n);
-    memcpy(g_gunNow, gun, 64), memcpy(g_ctlF, ctlF, sizeof ctlF), memcpy(g_ctlP, ctlP, sizeof ctlP);
-    if (!g_coreWrote) return;
-    // 3. swap each arm bone with its twin, mirrored back into the real world (model space)
-    float ip[16], M[16], X[16];
-    if (!InvRigid(g_playerNow, ip)) return;
-    MirrorMat(e, nrm, M);
-    Mul(g_playerNow, M, X), Mul(X, ip, X);
-    static float s_old[kMaxBones][16];
-    for (int i = 0; i < n; ++i) memcpy(s_old[i], bones + i * kEntry + 0x10, 64);
-    for (int i = 0; i < n; ++i) {
-        int j = g_twin[i];
-        if (j < 0 || *(int *)(bones + i * kEntry + 8) != 2 || *(int *)(bones + j * kEntry + 8) != 2) continue;
-        float B[16];
-        memcpy(B, s_old[j], 64);
-        for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 4; ++c) B[r * 4 + c] *= g_mirC[r];
-        Mul(B, X, (float *)(bones + i * kEntry + 0x10));
-    }
-    for (int i = 14; i <= 16; ++i)  // spine bones the sleeves hang on (shrunk to a point): just moved to the mirrored place
-        if (g_chest && *(int *)(bones + i * kEntry + 8) == 2) {
-            float *m = (float *)(bones + i * kEntry + 0x10), p[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, m[12], m[13], m[14], 1};
-            Mul(p, X, p);
-            m[12] = p[12], m[13] = p[13], m[14] = p[14];
-        }
-    memcpy(g_wrote, bones + g_wroteBone * kEntry + 0x10, 64);  // the anchor as it is now
+    memcpy(g_playerNow, k.player, 64), memcpy(g_gunNow, k.gun, 64), memcpy(g_ctlF, k.ctlF, sizeof k.ctlF), memcpy(g_ctlP, k.ctlP, sizeof k.ctlP);
+    memcpy(g_eye, k.eye, 12), memcpy(g_axes, k.axes, 36), memcpy(g_camRef, k.cam, 12), memcpy(g_c4Game, k.c4, 64), memcpy(g_qW, k.qW, 12);
 }
-bool *HandsMirrorArmsPtr() { return &g_mirArms; }
 }  // namespace
+
+// mroom1: gunattach, game thread, before HandsControllers each frame: the play space's middle plane in the world (a point
+// on it, its sideways normal); nullptr = right-handed.
+void HandsMirror(const float *pt, const float *nrm) {
+    float l = nrm ? sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]) : 0;
+    g_lefty = pt && l > 1e-4f;
+    if (g_lefty)
+        for (int k = 0; k < 3; ++k) g_mirP[k] = pt[k], g_mirN[k] = nrm[k] / l;
+}
 
 void HandsC4(const float *gameCharge, const float *ourCharge) {
     float g[16], o[16], ig[16];
@@ -1462,7 +1357,24 @@ void HandsC4(const float *gameCharge, const float *ourCharge) {
     g_c4Tick = now;
 }
 // c4rigid1: gunattach, after HandsControllers: where the charge goes this frame (false = hold not learnt yet)
+static bool C4ChargeCore(float *out);
 bool HandsC4Charge(float *out) {
+    if (!g_lefty) return C4ChargeCore(out);
+    // mroom1: worked out in the mirrored world (see MirV), then reflected back: the charge is a mirror image in the hand
+    float kf[9], kp[3];
+    memcpy(kf, g_ctlF[0], 36), memcpy(kp, g_ctlP[0], 12);
+    MirV(g_ctlF[0]), MirV(g_ctlF[0] + 3), MirV(g_ctlF[0] + 6), MirPt(g_ctlP[0]);
+    const bool ok = C4ChargeCore(out);
+    memcpy(g_ctlF[0], kf, 36), memcpy(g_ctlP[0], kp, 12);
+    if (!ok) return false;
+    MirM(out);
+    // a model the game itself draws mirrored (c4mirror1) would now be an ordinary matrix and show inside out (body.cpp's
+    // two-sided draws find mirrored matrices only): it keeps its own handedness instead (flipped about its own flat side)
+    if (g_c4Mirror)
+        for (int k = 0; k < 3; ++k) out[8 + k] = -out[8 + k];
+    return true;
+}
+static bool C4ChargeCore(float *out) {
     float W[16];
     if (!g_on || !g_left || !g_c4KHave || !CtlFrame(0, W)) return false;
     Mul(g_c4K, W, out);
@@ -1841,13 +1753,11 @@ void HandsFrame(BYTE *attComp, BYTE *playerEnt, int gunBone, const float *ourGun
     }
 }
 
-bool *HandsMirrorArms() { return HandsMirrorArmsPtr(); }
 void HandsInstallBd() {
     wchar_t path[MAX_PATH];
     IniPath(path);
     g_on = GetPrivateProfileIntW(L"hands", L"On", 1, path) != 0;
     g_left = GetPrivateProfileIntW(L"hands", L"LeftHand", 1, path) != 0;
-    g_mirArms = GetPrivateProfileIntW(L"vr", L"LeftHandedMirrorArms", 1, path) != 0;  // lefty2
     g_freeLeft = GetPrivateProfileIntW(L"hands", L"FreeLeft", 1, path) != 0;
     g_chest = GetPrivateProfileIntW(L"hands", L"HideShoulders", 1, path) != 0;
     g_scopeHide = GetPrivateProfileIntW(L"hands", L"HideLeftScoped", 1, path) != 0;

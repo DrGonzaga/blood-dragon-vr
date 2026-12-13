@@ -62,10 +62,24 @@ float Dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a
 char g_name[48];     // current gun ("AK47"), empty before the first gun
 char g_turned[48];   // the gun whose settings are loaded
 void TypeIni(bool save, const char *name);
-bool g_loadedLefty;  // lefty3: which hand's values g_off / g_ang hold
 char g_optic[48] = "iron";  // sight2: the fitted optic
 void SightIni(bool save);       // sight2
 void ScanOptic(BYTE *comp);
+// sightfollow2 (FC3 3 Dec, bd180; DrGonzaga: "We should have attached the sight to the gun model so when the reload plays and
+// it shifts, it's still attached"): the red-dot window is placed in the controller frame (saved per gun + optic, lined up
+// with the gun calm), but the game's own animations (reload, aim, sprint, sway) move the gun model a few cm / degrees in the
+// hand. Each frame we placed the gun, the optic's own pose against the hand (SightMeasure: o, R in the controller frame,
+// right / forward / up) is compared with its latest calm pose (not aiming, sprinting or reloading, steady for 45 measures;
+// relearnt all the time, so calm = no move and lined-up windows look exactly as before): one move c' = c A + b, which
+// laser.cpp applies to the window only (follow5: the reticle stays on the shots' line, so a moved window cuts it off like a
+// real sight looked through at an angle). Kill switch [aim] SightFollow=0. Off in left-handed mode (mirrored room) until
+// tested there.
+BYTE *g_opticEnt;             // the fitted optic's entity (ScanOptic, up to 0.5 s old)
+volatile DWORD g_placeTick;   // we placed the gun this frame
+bool g_followOn = true;       // [aim] SightFollow
+float g_flA[2][9], g_flB[2][3];
+volatile LONG g_flIdx;
+volatile DWORD g_flTick;
 
 // belt1: the game's first-person props (names "FC3_Props:FPP/Syringe", "FC3_Props:FirstPerson/Meat", ...).
 // nolaser1 (DrGonzaga 16 Nov: red laser while injecting and while holding the cyber heart): Blood Dragon's props are
@@ -113,6 +127,14 @@ bool IsArrow(BYTE *ent) {
     GunName(ent, nm);
     bool a = strstr(nm, "ARROW") || strstr(nm, "Arrow");
     s_ent[s_next] = ent, s_data[s_next] = data, s_arrow[s_next] = a, s_next = (s_next + 1) & 7;
+    static int s_fitLogs;  // onearrow1: each arrow's own mount as the game has it (link+0x80), to compare arrow types
+    BYTE *lk = a && s_fitLogs < 16 && !IsBadReadPtr(ent + 0x68, 4) ? *(BYTE **)(ent + 0x68) : nullptr;
+    if (lk && !IsBadReadPtr(lk, 0xc0)) {
+        const float *L = (const float *)(lk + 0x80);
+        ++s_fitLogs;
+        Log("arrowfit: '%s' %p on bone %d, mount kind %d: rows [%.3f %.3f %.3f] [%.3f %.3f %.3f] [%.3f %.3f %.3f] at (%.3f %.3f %.3f)", nm, ent,
+            *(int *)(lk + 0x20), *(int *)(lk + 0x14), L[0], L[1], L[2], L[4], L[5], L[6], L[8], L[9], L[10], L[12], L[13], L[14]);
+    }
     return a;
 }
 
@@ -197,7 +219,6 @@ bool IsGunParent(BYTE *comp, const EngineView &v) {
 float g_lineW[3];  // bow14p: the nocked arrow's world direction, last measured
 DWORD g_lineWT;
 float g_handW[3];  // bow14p: the hand's world place, last HandFrame
-float g_gunAxesW[9];  // lefty2
 float g_F[9];  // kick1: the controller's own frame (rows right, forward, up), last HandFrame
 // bow6p: the bow in the left hand has its own pose ([bow] BowPose), seeded once from the bow's own settings.
 static const float *PoseOffRaw() {
@@ -207,24 +228,10 @@ static const float *PoseOffRaw() {
     return bp;
 }
 static const float *PoseAngRaw() { return BowActive() ? PoseOffRaw() + 3 : g_ang; }
-// lefty1 / lefty3: in left-handed mode the gun sits on the left controller. lefty3 (DrGonzaga 22 Nov: "The left
-// handed mode is going to take a lot of tuning. Can we work out how to save weapon position, rotation etc if
-// in the left hand?"): each gun keeps its own left-hand place and angle ([gun.<name>] LeftRight .. LeftRoll,
-// see TypeIni), so g_off / g_ang already hold the left-hand values and the debug sliders tune them directly.
-// Only the bow's own pose (no left-hand copy yet) is still mirrored here.
-static float g_mirOff[3], g_mirAng[3];
-static const float *PoseOff() {
-    const float *o = PoseOffRaw();
-    if (!*VrLeftHanded() || !BowActive()) return o;
-    g_mirOff[0] = -o[0], g_mirOff[1] = o[1], g_mirOff[2] = o[2];
-    return g_mirOff;
-}
-static const float *PoseAng() {
-    const float *a = PoseAngRaw();
-    if (!*VrLeftHanded() || !BowActive()) return a;
-    g_mirAng[0] = a[0], g_mirAng[1] = -a[1], g_mirAng[2] = -a[2];
-    return g_mirAng;
-}
+// mroom1 (DrGonzaga 5 Dec): bd122's lefty1 / lefty3 (separate left-hand gun values, the bow's pose mirrored here) are gone:
+// left-handed, the mod works in a mirrored room (xr.cpp), where every gun's right-hand hold is already the right one.
+static const float *PoseOff() { return PoseOffRaw(); }
+static const float *PoseAng() { return PoseAngRaw(); }
 // walkhands3 (DrGonzaga 28 Nov, bd171: "when i walked forwards, and pressed forwards, my hands moved far in front of my
 // body"): with your own stick pushed roomscale stands aside, so real steps can take the head more than 1 m from the
 // game body. The view caps the head offset at 1 m on each axis (engine.cpp), but the hands kept the full offset and
@@ -287,7 +294,6 @@ bool HandFrame(const EngineView &v, const float cam[3], float H[9], float hand[3
     };
     Mul(Rp, Rr, T), Mul(Ry, T, Q), Mul(Q, F, H);
     memcpy(g_F, F, sizeof F);
-    memcpy(g_gunAxesW, H, sizeof g_gunAxesW);  // lefty2: the gun's right / forward / up in the world
     CapLikeView(v, off);  // walkhands3
     const float *fr = v.posAxes, *wu = v.posAxes + 3, *ff = v.posAxes + 6;
     for (int i = 0; i < 3; ++i)
@@ -377,15 +383,30 @@ void PlaceArrow(BYTE *arrowEnt, const float *B, const EngineView &v, const float
     for (int i = 0; i < 3; ++i) sc[i] = sqrtf(Dot(A + 4 * i, A + 4 * i)), sc[i] = sc[i] > 1e-4f ? sc[i] : 1;
     if (am == 2) {
         if (!RightHandWorld(v, cam, F, rh)) return;
-        const float *ap = g_placingHand ? BowArrowPose() : BowArrowPoseFirst();  // right, up, (forward unused), pitch, yaw, roll (arrowsets1)
+        const float *ap = BowArrowPose();  // right, up, (forward unused), pitch, yaw, roll: ONE set for every arrow (onearrow1)
         g_arrowKind = g_placingHand ? 2 : 1, g_arrowKindTick = GetTickCount();
-        float R[9];  // controller frame turned by the page's angles: rows right, forward (= shaft), up
+        float R[9], o[3];  // controller frame turned by the page's angles: rows right, forward (= shaft), up
         TurnFrame(ap + 3, F, R);
-        for (int i = 0; i < 3; ++i)
-            for (int k = 0; k < 3; ++k) A[4 * i + k] = R[i * 3 + k] * sc[i];
         float along = *BowArrowLength();  // bow7p: the tip this far ahead of the hand (Grip along the shaft)
-        if (!g_placingHand) along += *BowFirstArrowShift();  // bow15p: the bow's own (first) arrow model
-        for (int k = 0; k < 3; ++k) A[12 + k] = rh[k] + ap[0] * F[k] + ap[1] * F[6 + k] + along * R[3 + k];
+        for (int k = 0; k < 3; ++k) o[k] = rh[k] + ap[0] * F[k] + ap[1] * F[6 + k] + along * R[3 + k];
+        if (g_placingHand) {  // a hand arrow: the frame the page describes (HandArrow turns it into the model's rows)
+            for (int i = 0; i < 3; ++i)
+                for (int k = 0; k < 3; ++k) A[4 * i + k] = R[i * 3 + k] * sc[i];
+            for (int k = 0; k < 3; ++k) A[12 + k] = o[k];
+            return;
+        }
+        // onearrow1: the bow's own arrow (the first one, and whichever the game hangs on the bow after a type change). It
+        // goes exactly where a hand arrow would be, through the two models' rests on the bow: a bow is imagined around
+        // the carried hand arrow (Bv, bp), and the bow's own arrow takes its rest on that bow. No settings of its own.
+        float Hm[9], L1[9], o1[3], L0[9], o0[3], Bv[9], bp[3];
+        for (int k = 0; k < 3; ++k) Hm[k] = R[3 + k], Hm[3 + k] = -R[6 + k], Hm[6 + k] = -R[k];  // the hand arrow's rows (Y, -Z, -X)
+        BowStringRest(1, L1, o1), BowStringRest(0, L0, o0);
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k) Bv[3 * j + k] = L1[j] * Hm[k] + L1[3 + j] * Hm[3 + k] + L1[6 + j] * Hm[6 + k];
+        for (int k = 0; k < 3; ++k) bp[k] = o[k] - (o1[0] * Bv[k] + o1[1] * Bv[3 + k] + o1[2] * Bv[6 + k]);
+        for (int i = 0; i < 3; ++i)
+            for (int k = 0; k < 3; ++k) A[4 * i + k] = (L0[3 * i] * Bv[k] + L0[3 * i + 1] * Bv[3 + k] + L0[3 * i + 2] * Bv[6 + k]) * sc[i];
+        for (int k = 0; k < 3; ++k) A[12 + k] = bp[k] + o0[0] * Bv[k] + o0[1] * Bv[3 + k] + o0[2] * Bv[6 + k];
         return;
     }
     // bow13p (DrGonzaga 11 Nov: "a different approach overall?"; with the plain trigger the game's own
@@ -489,6 +510,81 @@ void Moved(BYTE *ent) {
     InterlockedIncrement(&g_movedCalls);
 }
 
+// sightfollow2: the move from the optic's calm pose (o0, R0) to now (o, R), both in the controller frame (right, forward, up).
+static void SightFollow2(const float *o, const float *R) {
+    char key[100];
+    snprintf(key, sizeof key, "%s.%s", g_turned, g_optic);
+    static char s_key[100];
+    static float s_o0[3], s_R0[9], s_lo[3], s_lR[9];
+    static int s_n;
+    static bool s_have;
+    if (strcmp(key, s_key)) strcpy(s_key, key), s_have = false, s_n = 0;  // a new gun / optic: no calm carried over
+    if (!g_followOn || BowActive() || !strcmp(g_optic, "iron") || Dot(o, o) > 0.5f * 0.5f || R[4] < 0.5f) return;
+    float dm = 0;
+    for (int k = 0; k < 9; ++k) dm = fmaxf(dm, fabsf(R[k] - s_lR[k]));
+    for (int k = 0; k < 3; ++k) dm = fmaxf(dm, fabsf(o[k] - s_lo[k]) * 5);
+    memcpy(s_lo, o, 12), memcpy(s_lR, R, 36);
+    const bool aim = InputAimHeld() || EngineScoped(), sprint = InputSprinting(), reload = EngineReloadNow();
+    s_n = dm < 0.005f && !aim && !sprint && !reload ? s_n + 1 : 0;
+    if (s_n >= 45) memcpy(s_o0, o, 12), memcpy(s_R0, R, 36), s_have = true;
+    if (!s_have) return;
+    float A[9], b[3];
+    for (int j = 0; j < 3; ++j)
+        for (int k = 0; k < 3; ++k) A[j * 3 + k] = s_R0[j] * R[k] + s_R0[3 + j] * R[3 + k] + s_R0[6 + j] * R[6 + k];
+    for (int k = 0; k < 3; ++k) b[k] = o[k] - (s_o0[0] * A[k] + s_o0[1] * A[3 + k] + s_o0[2] * A[6 + k]);
+    const LONG nx = g_flIdx ^ 1;
+    memcpy(g_flA[nx], A, 36), memcpy(g_flB[nx], b, 12);
+    InterlockedExchange(&g_flIdx, nx);
+    g_flTick = GetTickCount();
+    // log: the largest move of each aim / sprint / reload spell (window centre ~ the optic origin; turn from A's trace)
+    static int s_state, s_lines;
+    static float s_mv, s_deg;
+    const int state = (aim ? 1 : 0) | (sprint ? 2 : 0) | (reload ? 4 : 0);
+    float d[3] = {o[0] - s_o0[0], o[1] - s_o0[1], o[2] - s_o0[2]};
+    const float tr = (A[0] + A[4] + A[8] - 1) * 0.5f, deg = acosf(tr > 1 ? 1 : tr < -1 ? -1 : tr) * 57.29578f;
+    if (state != s_state) {
+        if (s_state && s_lines < 60 && (s_mv > 0.003f || s_deg > 0.5f))
+            ++s_lines, Log("sightfollow2: %s: the sight moved up to %.1f cm, %.1f deg against the hand (%s%s%s); the window followed", key,
+                           s_mv * 100, s_deg, s_state & 1 ? "aim " : "", s_state & 2 ? "sprint " : "", s_state & 4 ? "reload" : "");
+        s_state = state, s_mv = 0, s_deg = 0;
+    }
+    s_mv = fmaxf(s_mv, sqrtf(Dot(d, d))), s_deg = fmaxf(s_deg, deg);
+}
+// sightfollow2: the optic as you see it against your hand. Game thread, right after the game has placed the gun's
+// attachments from our pose. Optic in the gun's frame (L, Lp) from the drawn gun (with kick), then the gun in the controller
+// frame (K, Kp) from our pose without kick, so the result does not shake with recoil. (FC3's MeasureMount, cut down.)
+static void SightMeasure(BYTE *comp) {
+    int n = *(int *)(comp + 0x30);
+    BYTE **kids = *(BYTE ***)(comp + 0x2c);
+    if (n < 0 || n > 32 || IsBadReadPtr(kids, n * 4)) return;
+    bool kid = false;  // the optic must still be one of this gun's children (the pointer is from a scan up to 0.5 s old)
+    for (int i = 0; i < n && i < kMaxKids && !kid; ++i) kid = kids[i] && !IsBadReadPtr(kids[i] + 0xc, 4) && *(BYTE **)(kids[i] + 0xc) == g_opticEnt;
+    if (!kid || IsBadReadPtr(g_opticEnt + 0x20, 64) || GetTickCount() - g_placeTick > 100) return;
+    const float *Om = (const float *)(g_opticEnt + 0x20), *G = g_gunDrawn, *P = g_gunPose;
+    float Gn[9], Pn[9], On[9];
+    for (int r = 0; r < 3; ++r) {
+        float lg = sqrtf(Dot(G + 4 * r, G + 4 * r)), lp = sqrtf(Dot(P + 4 * r, P + 4 * r)), lo = sqrtf(Dot(Om + 4 * r, Om + 4 * r));
+        if (lg < 1e-4f || lp < 1e-4f || lo < 1e-4f) return;
+        for (int k = 0; k < 3; ++k) Gn[r * 3 + k] = G[4 * r + k] / lg, Pn[r * 3 + k] = P[4 * r + k] / lp, On[r * 3 + k] = Om[4 * r + k] / lo;
+    }
+    float L[9], Lp[3], K[9], Kp[3], d[3], e[3];
+    for (int k = 0; k < 3; ++k) d[k] = Om[12 + k] - G[12 + k], e[k] = P[12 + k] - g_handW[k];
+    for (int j = 0; j < 3; ++j) {
+        Lp[j] = Dot(d, Gn + 3 * j), Kp[j] = Dot(e, g_F + 3 * j);
+        for (int r = 0; r < 3; ++r) L[r * 3 + j] = Dot(On + 3 * r, Gn + 3 * j), K[r * 3 + j] = Dot(Pn + 3 * r, g_F + 3 * j);
+    }
+    float o[3], R[9];
+    for (int j = 0; j < 3; ++j) {
+        o[j] = Kp[j];
+        for (int s = 0; s < 3; ++s) o[j] += Lp[s] * K[s * 3 + j];
+        for (int r = 0; r < 3; ++r) {
+            float x = 0;
+            for (int s = 0; s < 3; ++s) x += L[r * 3 + s] * K[s * 3 + j];
+            R[r * 3 + j] = x;
+        }
+    }
+    SightFollow2(o, R);
+}
 DWORD __attribute__((fastcall)) Hook(BYTE *comp, void *, DWORD a, DWORD b) {
     // review1: objects with nothing attached (most calls) go straight to the game; counters and
     // the 10 s summary only for the detailed log.
@@ -525,6 +621,7 @@ DWORD __attribute__((fastcall)) Hook(BYTE *comp, void *, DWORD a, DWORD b) {
             InterlockedIncrement(&g_gunKidsFixed);
         }
         DWORD rr = g_orig(comp, a, b);
+        if (g_followOn && g_roll && EngineOnFoot() && g_opticEnt && !BowActive() && !XrLefty()) SightMeasure(comp);  // sightfollow2
         // bow2p (DrGonzaga 10 Nov: arrow still nocked on the bow, nothing in the right hand): the
         // arrow is one of the bow's own attachments, placed here from our bow pose; move it.
         EngineView bv;
@@ -669,6 +766,7 @@ DWORD __attribute__((fastcall)) Hook(BYTE *comp, void *, DWORD a, DWORD b) {
         const float *Gc = (const float *)(camEnt + 0x20);
         float camE[3] = {Gc[12], Gc[13], Gc[14] + EngineCrouchLift()}, FL[9], pL[3], FR[9], pR[3];
         bool okL = HandWorldRaw(0, v, camE, FL, pL), okR = HandWorldRaw(1, v, camE, FR, pR);
+        HandsMirror(XrLefty() ? camE : nullptr, v.posAxes);  // mroom1: the mirror plane for the arms, this frame
         HandsControllers(okL ? FL : nullptr, pL, okR ? FR : nullptr, pR, v.scale, false);
         float hdE[3];
         HeadPlace(v, camE, hdE);  // walkhands2
@@ -721,7 +819,8 @@ DWORD __attribute__((fastcall)) Hook(BYTE *comp, void *, DWORD a, DWORD b) {
         s_ent = gunEnt, g_relearn = false, s_bone = g_gunBone;
         GunName(gunEnt, g_name);
         if (g_bloodDragon) HandsGunSeen(g_name);  // emptyhands4
-        if (strcmp(g_name, g_turned) || g_loadedLefty != *VrLeftHanded()) {  // lefty3: reload on a hand switch too
+        BodyLeftyBoost();  // mroom1: a new thing in the hand: its draws are looked for (left-handed only)
+        if (strcmp(g_name, g_turned)) {
             strcpy(g_turned, g_name);
             TypeIni(false, g_name);
             strcpy(g_optic, "iron");  // sight2: until the gun's own parts are looked at
@@ -890,7 +989,7 @@ DWORD __attribute__((fastcall)) Hook(BYTE *comp, void *, DWORD a, DWORD b) {
             const float *wup = v.posAxes + 3, *fw = GetTickCount() - g_lineWT < 3000 ? g_lineW : H + 3;  // the arrow's line
             float ka[3] = {wup[1] * fw[2] - wup[2] * fw[1], wup[2] * fw[0] - wup[0] * fw[2], wup[0] * fw[1] - wup[1] * fw[0]};
             float kl = sqrtf(Dot(ka, ka));
-            if (kl < 1e-4f) ka[0] = H[0], ka[1] = H[1], ka[2] = H[2], kl = 1;
+            if (kl < 1e-4f) ka[0] = H[0] * LeftySign(), ka[1] = H[1] * LeftySign(), ka[2] = H[2] * LeftySign(), kl = 1;  // mroom1: H's right is the mirror's
             for (int k = 0; k < 3; ++k) ka[k] /= kl;
             auto Pitch = [&](float *q) {  // Rodrigues about ka
                 float kx[3] = {ka[1] * q[2] - ka[2] * q[1], ka[2] * q[0] - ka[0] * q[2], ka[0] * q[1] - ka[1] * q[0]}, kd = Dot(ka, q);
@@ -942,13 +1041,14 @@ DWORD __attribute__((fastcall)) Hook(BYTE *comp, void *, DWORD a, DWORD b) {
             // c4hands1: the charge keeps its turn against the detonator as the game animates it,
             // on a detonator turned like the left controller; placed at the left hand.
             float ML[9], gameA[16];
+            static bool s_c4Native;  // mroom1
             {  // c4mirror1: is the game's charge a mirrored model? Read from a charge we have not written yet.
                 static BYTE *s_detEnt;
                 if (arrowEnt != s_detEnt) {
                     s_detEnt = arrowEnt;
                     float cx[3] = {A[5] * A[10] - A[6] * A[9], A[6] * A[8] - A[4] * A[10], A[4] * A[9] - A[5] * A[8]};
                     float det = A[0] * cx[0] + A[1] * cx[1] + A[2] * cx[2];
-                    HandsC4Mirror(det < 0);
+                    HandsC4Mirror(det < 0), s_c4Native = det < 0;
                     static int s_n;
                     if (s_n < 6) ++s_n, Log("gunattach: C4 charge %p as the game has it: determinant %.3f (%s); rows [%.2f %.2f %.2f] [%.2f %.2f %.2f] [%.2f %.2f %.2f]", arrowEnt, det,
                                             det < 0 ? "mirrored model" : "not mirrored", A[0], A[1], A[2], A[4], A[5], A[6], A[8], A[9], A[10]);
@@ -982,6 +1082,8 @@ DWORD __attribute__((fastcall)) Hook(BYTE *comp, void *, DWORD a, DWORD b) {
                 for (int k = 0; k < 3; ++k) A[4 * i + k] = loc[i * 3] * ML[k] + loc[i * 3 + 1] * ML[3 + k] + loc[i * 3 + 2] * ML[6 + k];
                 A[12 + i] = handL[i] + g_c4Off[0] * HL[i] + g_c4Off[2] * HL[3 + i] + g_c4Off[1] * HL[6 + i];
             }
+            if (s_c4Native && XrLefty())  // mroom1: a model the game mirrors itself keeps its own handedness
+                for (int k = 0; k < 3; ++k) A[8 + k] = -A[8 + k];
             memcpy(s_c4Wrote, A, 64);
             if (g_bloodDragon) HandsC4(gameA, A), c4Ent = arrowEnt;  // hands23; c4rigid1: placed again below
             if (g_roll && !c4Ent) Moved(arrowEnt);  // c4learn2: told once, after the last write
@@ -1005,9 +1107,11 @@ DWORD __attribute__((fastcall)) Hook(BYTE *comp, void *, DWORD a, DWORD b) {
     }
     InterlockedIncrement(&g_moved);
     InterlockedIncrement(&g_placed);
+    g_placeTick = GetTickCount();  // sightfollow2: we placed the gun this frame
     if (g_bloodDragon) {  // hands3: the real controllers, for a hand that is not on the gun
         float FL[9], pL[3], FR[9], pR[3];
         bool okL = HandWorldRaw(0, v, cam, FL, pL), okR = HandWorldRaw(1, v, cam, FR, pR);
+        HandsMirror(XrLefty() ? cam : nullptr, v.posAxes);  // mroom1: the mirror plane for the arms, this frame
         HandsControllers(okL ? FL : nullptr, pL, okR ? FR : nullptr, pR, v.scale, TwoHandHeld());
         float Cw[16];
         if (c4Ent) {
@@ -1027,6 +1131,14 @@ DWORD __attribute__((fastcall)) Hook(BYTE *comp, void *, DWORD a, DWORD b) {
 }
 
 }  // namespace
+// sightfollow2: the move (controller frame right / forward / up, c' = c A + b) that keeps the sight window on its optic
+// while the game's animation shifts the gun model. False = none (no optic, left-handed, measure older than 0.2 s). Any thread.
+bool GunAttachSightFollow(float A[9], float b[3]) {
+    if (!g_followOn || XrLefty() || GetTickCount() - g_flTick > 200) return false;
+    const LONG i = g_flIdx & 1;
+    memcpy(A, g_flA[i], 36), memcpy(b, g_flB[i], 12);
+    return true;
+}
 int GunAttachArrowKind() { return GetTickCount() - g_arrowKindTick < 300 ? g_arrowKind : 0; }
 
 // bd5: Blood Dragon. The attachment update is at 0x102da9a9, the same thiscall(comp, a, b) and
@@ -1104,6 +1216,7 @@ void GunAttachInstallBd(BYTE *bd) {
         wchar_t path[MAX_PATH];
         IniPath(path);
         g_showGun = GetPrivateProfileIntW(L"aim", L"ScopeShowGun", 1, path) != 0;
+        g_followOn = GetPrivateProfileIntW(L"aim", L"SightFollow", 1, path) != 0;  // sightfollow2 kill switch
     }
     HiResInstallBd(bd);
 }
@@ -1115,7 +1228,6 @@ static void Ini(bool save) {
                                             L"CameraRight", L"CameraUp", L"CameraForward"};
     float *vals[9] = {&g_off[0], &g_off[1], &g_off[2], &g_ang[0], &g_ang[1], &g_ang[2], &g_cam[0], &g_cam[1], &g_cam[2]};
     for (int i = 0; i < 9; ++i) {
-        if (save && i < 6 && g_loadedLefty) continue;  // lefty3: the [gun] default stays a right-hand one
         if (save) {
             swprintf(buf, 32, L"%.4f", *vals[i]);
             WritePrivateProfileStringW(L"gun", kKeys[i], buf, path);
@@ -1219,8 +1331,12 @@ bool GunKickNow(const float F[9], float R[9], float bk[3]) {
     float ct = cosf(tt), st = sinf(tt);
     // Default axis: right x forward = up, so turning about (right cos t - up sin t)
     // sends the muzzle towards (up cos t + right sin t).
+    // mroom1 (FC3 lefty1): left-handed, F is a mirror image (its right is the real left), and a turn about an axis taken from
+    // a mirror image goes the other way round: the kick turns about the negated axis, so the muzzle still rises (and the
+    // direction slider's sideways part is mirrored). The bullets' own deviation (s_kickRv) is real.
+    const float ls = XrLefty() ? -1.f : 1.f;
     float ax0[3];
-    for (int i = 0; i < 3; ++i) ax0[i] = F[i] * ct - F[6 + i] * st;
+    for (int i = 0; i < 3; ++i) ax0[i] = ls * (F[i] * ct - F[6 + i] * st);
     for (int i = 0; i < 4; ++i) {
         float e = KickEnv(i, now);
         if (e <= 0) continue;
@@ -1379,6 +1495,7 @@ void ScanOptic(BYTE *comp) {
     BYTE **kids = *(BYTE ***)(comp + 0x2c);
     if (n < 0 || n > 32 || IsBadReadPtr(kids, n * 4)) return;
     char found[48] = "iron", all[256] = "";
+    BYTE *optEnt = nullptr;  // sightfollow2
     for (int i = 0; i < n && i < kMaxKids; ++i) {
         if (!kids[i] || IsBadReadPtr(kids[i] + 0xc, 4)) continue;
         BYTE *ce = *(BYTE **)(kids[i] + 0xc);
@@ -1397,8 +1514,10 @@ void ScanOptic(BYTE *comp) {
             for (const char *c = nm; *c; ++c)
                 if (*c == '/' || *c == ':' || *c == '\\') b = c + 1;
             snprintf(found, sizeof found, "%s", b[0] ? b : nm);
+            optEnt = ce;
         }
     }
+    g_opticEnt = optEnt;  // sightfollow2
     // chargeglass1 (DrGonzaga 24 Nov: on a new game the Kobracon "hasn't been upgraded yet ... after every bullet, it plays a
     // charging animation that moves the rifle"): the upgraded ones all carry DLC_BD_CALICO_FULLAUTO (logs 18-24 Nov).
     // chargeglass3 (bd158 log): the scoped rifle is DLC_BD_VIPER, and its upgrade kit DLC_BD_VIPER_RELOADKIT gives the magazine.
@@ -1415,66 +1534,28 @@ void ScanOptic(BYTE *comp) {
 }
 // gunid2: position and angle of one weapon, [gun.<name>]. A weapon with none
 // saved yet takes the current settings as its own.
-// lefty3: in left-handed mode the left-hand keys LeftRight, LeftUp, LeftForward, LeftPitch, LeftYaw, LeftRoll
-// are used instead. A gun with none yet starts from its right-hand values mirrored (Right, Yaw and Roll change
-// sign) and saves them, then they are its own; the right-hand values are never changed by left-handed play.
-static const wchar_t *const kTypeKeys[6] = {L"Right", L"Up", L"Forward", L"Pitch", L"Yaw", L"Roll"};
-static const wchar_t *const kTypeLeftKeys[6] = {L"LeftRight", L"LeftUp", L"LeftForward", L"LeftPitch", L"LeftYaw", L"LeftRoll"};
-static void MirrorPose(float *v[6]) { *v[0] = -*v[0], *v[4] = -*v[4], *v[5] = -*v[5]; }
-static void TypeKeys(bool save, const wchar_t *sec, const wchar_t *path, const wchar_t *const keys[6], float *vals[6]) {
-    wchar_t buf[32];
-    for (int i = 0; i < 6; ++i) {
-        if (save) {
-            swprintf(buf, 32, L"%.4f", *vals[i]);  // fine2: 0.5 mm steps
-            WritePrivateProfileStringW(sec, keys[i], buf, path);
-        } else if (GetPrivateProfileStringW(sec, keys[i], L"", buf, 32, path)) {
-            *vals[i] = (float)_wtof(buf);
-        }
-    }
-}
+// mroom1: bd123's left-hand keys (LeftRight .. LeftRoll) are no longer used: left-handed play uses these same values in
+// the mirrored room (keys already saved in players' ini files are simply left alone).
 void TypeIni(bool save, const char *name) {
     if (!name[0]) return;
     wchar_t path[MAX_PATH], sec[64], buf[32];
     IniPath(path);
     swprintf(sec, 64, L"gun.%hs", name);
-    const bool lefty = *VrLeftHanded();
-    g_loadedLefty = lefty;
+    static const wchar_t *const kKeys[6] = {L"Right", L"Up", L"Forward", L"Pitch", L"Yaw", L"Roll"};
     float *vals[6] = {&g_off[0], &g_off[1], &g_off[2], &g_ang[0], &g_ang[1], &g_ang[2]};
     if (!save) BeamIni(false, sec, path, name);  // laser2: each key falls back to [aim] / defaults
-    const bool fresh = !save && !GetPrivateProfileStringW(sec, L"Right", L"", buf, 32, path);
-    if (fresh) save = true;
+    if (!save && !GetPrivateProfileStringW(sec, L"Right", L"", buf, 32, path)) save = true;
     if (save) BeamIni(true, sec, path, name);
-    const char *how = save ? "saved" : "loaded";
-    if (!lefty) {
-        TypeKeys(save, sec, path, kTypeKeys, vals);
-    } else {
-        if (fresh) {  // a new gun: the current (left-hand) values, mirrored, become its right-hand ones too
-            MirrorPose(vals), TypeKeys(true, sec, path, kTypeKeys, vals), MirrorPose(vals);
-        } else if (!save) {
-            TypeKeys(false, sec, path, kTypeKeys, vals);
+    for (int i = 0; i < 6; ++i) {
+        if (save) {
+            swprintf(buf, 32, L"%.4f", *vals[i]);  // fine2: 0.5 mm steps
+            WritePrivateProfileStringW(sec, kKeys[i], buf, path);
+        } else if (GetPrivateProfileStringW(sec, kKeys[i], L"", buf, 32, path)) {
+            *vals[i] = (float)_wtof(buf);
         }
-        bool haveLeft = !fresh && GetPrivateProfileStringW(sec, L"LeftRight", L"", buf, 32, path);
-        if (!save && !haveLeft) MirrorPose(vals), how = "made from the right hand (mirrored) and saved";
-        TypeKeys(save || !haveLeft, sec, path, kTypeLeftKeys, vals);
-        if (save || !haveLeft) how = save ? "saved (left hand)" : how;
-        else how = "loaded (left hand)";
     }
-    Log("gunattach: gun %s settings %s: offset %.2f %.2f %.2f, angle %.0f %.0f %.0f", name, how,
+    Log("gunattach: gun %s settings %s: offset %.2f %.2f %.2f, angle %.0f %.0f %.0f", name, save ? "saved" : "loaded",
         g_off[0], g_off[1], g_off[2], g_ang[0], g_ang[1], g_ang[2]);
-}
-// lefty3: set this gun's left-hand place and angle back to its right-hand ones, mirrored (then saved).
-void TypeLeftFromRight() {
-    if (!g_turned[0] || !*VrLeftHanded()) return;
-    wchar_t path[MAX_PATH], sec[64];
-    IniPath(path);
-    swprintf(sec, 64, L"gun.%hs", g_turned);
-    float v[6] = {g_off[0], g_off[1], g_off[2], g_ang[0], g_ang[1], g_ang[2]};
-    float *vals[6] = {&v[0], &v[1], &v[2], &v[3], &v[4], &v[5]};
-    TypeKeys(false, sec, path, kTypeKeys, vals);
-    MirrorPose(vals);
-    memcpy(g_off, v, 12), memcpy(g_ang, v + 3, 12);
-    Log("gunattach: gun %s left hand reset from the right hand (mirrored): offset %.2f %.2f %.2f, angle %.0f %.0f %.0f",
-        g_turned, g_off[0], g_off[1], g_off[2], g_ang[0], g_ang[1], g_ang[2]);
 }
 }  // namespace
 
@@ -1505,7 +1586,6 @@ void GunAttachSaveBeam() {
     SightIni(true);  // sight2
 }
 const char *GunAttachOptic() { return g_optic; }
-void GunAttachAxesW(float out[9]) { memcpy(out, g_gunAxesW, 36); }  // lefty2
 DWORD GunAttachHandTick() { return g_handTick; }
 // c4hands1: C4 out on foot (detonator "IED_Remote" in the right hand): the aim hand is the left.
 bool GunAttachC4Split() {
@@ -1521,8 +1601,6 @@ void GunAttachSave() {
         g_off[2], g_ang[0], g_ang[1], g_ang[2], g_cam[0], g_cam[1], g_cam[2]);
 }
 float *GunAttachAngle() { return g_ang; }
-void GunAttachLeftFromRight() { TypeLeftFromRight(); }  // lefty3
-bool GunAttachLeftValues() { return g_loadedLefty; }
 void GunAttachRelearn() { g_relearn = true; }
 float *GunAttachCamera() { return g_cam; }
 

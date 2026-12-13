@@ -110,7 +110,7 @@ bool SlowmoButtonPos(float p[3]) {
     if (l < 1e-3f) f[0] = 0, f[2] = -1, l = 1;
     f[0] /= l, f[2] /= l;
     const float r[3] = {-f[2], 0, f[0]};
-    const float side = *VrLeftHanded() ? -g_btn[0] : g_btn[0];  // lefty1: the other side of the minimap
+    const float side = g_btn[0];  // (mroom1: left-handed, the mirrored room puts it by the minimap's other side by itself)
     for (int i = 0; i < 3; ++i) p[i] = c[i] + r[i] * side - f[i] * g_btn[2];
     p[1] += g_btn[1];
     return true;

@@ -29,3 +29,5 @@ vr.LeftHanded=0
 -render.Height
 # v0.72 (DrGonzaga 24 Nov): the release ships the headset's recommended size x1.0, whatever his own scale
 -render.AutoScale
+# bd179 (mroom1): the old left-handed arm mirroring setting is gone
+-vr.LeftHandedMirrorArms

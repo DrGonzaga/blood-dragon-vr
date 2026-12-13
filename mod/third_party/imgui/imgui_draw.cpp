@@ -3960,10 +3960,12 @@ const char* ImFont::CalcWordWrapPositionA(float scale, const char* text, const c
     return s;
 }
 
+extern "C" void LeftyImFilter(const char** b, const char** e); // fc3vr mroom1 (src/lefty.cpp): left-handed mode turns the hand words round
 ImVec2 ImFont::CalcTextSizeA(float size, float max_width, float wrap_width, const char* text_begin, const char* text_end, const char** remaining)
 {
     if (!text_end)
         text_end = text_begin + strlen(text_begin); // FIXME-OPT: Need to avoid this.
+    if (!remaining) LeftyImFilter(&text_begin, &text_end); // fc3vr mroom1 (not when the caller wants a pointer back into ITS text)
 
     const float line_height = size;
     const float scale = size / FontSize;
@@ -4058,6 +4060,7 @@ void ImFont::RenderText(ImDrawList* draw_list, float size, const ImVec2& pos, Im
 {
     if (!text_end)
         text_end = text_begin + strlen(text_begin); // ImGui:: functions generally already provides a valid text_end, so this is merely to handle direct calls.
+    LeftyImFilter(&text_begin, &text_end); // fc3vr mroom1
 
     // Align to be pixel perfect
     float x = IM_TRUNC(pos.x);

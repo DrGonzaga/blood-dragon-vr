@@ -128,10 +128,6 @@ float BowDropNow() { return g_drop > 0 ? g_drop * BowDipCurve() : 0; }
 static float g_dipDown = 0.03f, g_dipFwd = 0.03f;
 float *BowDipDown() { return &g_dipDown; }
 float *BowDipForward() { return &g_dipFwd; }
-// bow15p (DrGonzaga 11 Nov: the first arrow was held by its point): the bow's own first arrow model
-// sits this far further along its shaft than the later (hand) arrows, m
-static float g_firstShift = 0.65f;
-float *BowFirstArrowShift() { return &g_firstShift; }
 // bow15p (DrGonzaga 11 Nov: "can I adjust the grip point?"): where the string / arrow's back end sits
 // on the right controller (right, up, forward, m); the bow turns its arrow line through that point
 static float g_nockPt[3];
@@ -328,10 +324,6 @@ static float g_arrowPose[6] = {0, 0, 0, 0, 0, 0};  // arrow in the right hand, s
 static bool g_bowPoseSet;  // [bow] pose saved (else seeded from the bow's one-handed settings once)
 float *BowHandPose() { return g_bowPose; }
 float *BowArrowPose() { return g_arrowPose; }
-// arrowsets1 (DrGonzaga 13 Nov): the bow's own first arrow is a different model from the later ones,
-// so it gets its own place in the hand ([twohand] FirstGrip*); g_arrowPose is the later arrows'.
-static float g_arrowPoseFirst[6];
-float *BowArrowPoseFirst() { return g_arrowPoseFirst; }
 bool *BowHandPoseSet() { return &g_bowPoseSet; }
 static bool g_aimArrow = true;  // aimfix1 (see AimAlongArrow)
 static void SaveArrowLine();

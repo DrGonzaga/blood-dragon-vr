@@ -431,8 +431,33 @@ static XrVector2f GetVec(XrAction a, bool *active) {
 // Touch controllers. Heavy (left) motor and light (right) motor: each hand
 // gets the stronger of the two, times the Rumble strength. Renewed in short
 // pulses so it stops by itself if the game goes quiet.
-bool g_leftHanded;  // lefty1: [vr] LeftHanded
-bool *VrLeftHanded() { return &g_leftHanded; }
+// mroom1 (DrGonzaga 5 Dec, "a proper left handed mode", FC3 lefty1): left-handed, the mod works in a MIRRORED ROOM with the
+// hands swapped: the tracking space mirrored in its x = 0 plane, the left controller's mirror image is the mod's right hand
+// and the head is the real head's mirror image. Every tuned place, angle and gesture of the right-handed build then holds
+// as it is. The way back is engine.cpp ApplyHead (the view basis's right axis negated). Replaces bd122's controller swap
+// (lefty1-3: swapped pads, per-gun left-hand values). Same ini key, [vr] LeftHanded.
+static volatile bool g_lefty;
+bool XrLefty() { return g_lefty; }
+void XrSetLefty(bool on) {
+    if (g_lefty == on) return;
+    g_lefty = on;
+    Log("XR: %s-handed (mroom1%s)", on ? "LEFT" : "right", on ? ": the mod works in a mirrored room, hands swapped" : "");
+    PromptsRefresh();  // the training prompts name the other hand's controls now
+}
+// a pose mirrored in x = 0: place (-x, y, z), turn (x, -y, -z, w)
+static inline void MirrorQ(float q[4]) { q[1] = -q[1], q[2] = -q[2]; }
+static inline void MirrorPose(XrPosef *p) { p->position.x = -p->position.x, p->orientation.y = -p->orientation.y, p->orientation.z = -p->orientation.z; }
+static void LeftyPad(VrPad *p) {
+    auto sw = [](float &a, float &b) { float t = a; a = b, b = t; };
+    auto swb = [](bool &a, bool &b) { bool t = a; a = b, b = t; };
+    sw(p->lx, p->rx), sw(p->ly, p->ry);  // (a stick's sideways push stays real: it only ever goes to the game, which is not mirrored)
+    sw(p->lt, p->rt), sw(p->lgrip, p->rgrip);
+    swb(p->a, p->x), swb(p->b, p->y), swb(p->lclick, p->rclick), swb(p->lrest, p->rrest);  // (Menu has no twin: not swapped)
+    swb(p->handValid[0], p->handValid[1]);
+    for (int i = 0; i < 4; ++i) sw(p->handQ[0][i], p->handQ[1][i]);
+    for (int i = 0; i < 3; ++i) sw(p->handP[0][i], p->handP[1][i]);
+    for (int h = 0; h < 2; ++h) MirrorQ(p->handQ[h]), p->handP[h][0] = -p->handP[h][0];  // (BD's pad has no hand speeds to mirror)
+}
 static void HapticsUpdate() {
     static float s_last[2];
     static DWORD s_sent[2];
@@ -455,7 +480,7 @@ static void HapticsUpdate() {
         amp = hb > game ? hb : game;
         XrHapticActionInfo hi = {XR_TYPE_HAPTIC_ACTION_INFO};
         hi.action = g_hapticAct;
-        hi.subactionPath = g_hands[g_leftHanded ? 1 - h : h];  // lefty1: the gun hand's buzz goes to the left controller
+        hi.subactionPath = g_hands[g_lefty ? 1 - h : h];  // mroom1: the mod's hand h is the other controller
         if (amp < 0.02f) {
             if (s_last[h] > 0) p_xrStopHapticFeedback(g_session, &hi), s_last[h] = 0;
             continue;
@@ -493,7 +518,7 @@ static void ControlsUpdate() {
     p.menu = GetBool(g_boolActs[kMenu]);
     p.lclick = GetBool(g_boolActs[kLStickClick]), p.rclick = GetBool(g_boolActs[kRStickClick]);
     p.lrest = GetBool(g_boolActs[kLRest]), p.rrest = GetBool(g_boolActs[kRRest]);  // rest1
-    const bool lefty = g_leftHanded;  // lefty1: read once, so a frame is all one way
+    const bool lefty = g_lefty;  // read once, so a frame is all one way
 
     for (int h = 0; h < 2; ++h) {
         XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
@@ -505,19 +530,8 @@ static void ControlsUpdate() {
             memcpy(p.handP[h], &loc.pose.position, 12);
         }
     }
-    // lefty1 (DrGonzaga 22 Nov: left-handed mode): the two controllers swap roles here, at the one place the
-    // whole mod reads them, so everything that was the right hand's (gun, aim, fire, holsters, melee, turning)
-    // follows the left controller and the left hand's (walking, two-handed grip, wrist menu, cyber-eye)
-    // the right. Face buttons swap with them (A<->X, B<->Y). The Menu button stays on the left controller
-    // (it has no twin: the right one's is the headset's own).
-    if (lefty) {
-        auto sw = [](float &a, float &b) { float t = a; a = b; b = t; };
-        auto swb = [](bool &a, bool &b) { bool t = a; a = b; b = t; };
-        sw(p.lx, p.rx), sw(p.ly, p.ry), sw(p.lt, p.rt), sw(p.lgrip, p.rgrip);
-        swb(p.a, p.x), swb(p.b, p.y), swb(p.lclick, p.rclick), swb(p.lrest, p.rrest), swb(p.handValid[0], p.handValid[1]);
-        for (int i = 0; i < 4; ++i) sw(p.handQ[0][i], p.handQ[1][i]);
-        for (int i = 0; i < 3; ++i) sw(p.handP[0][i], p.handP[1][i]);
-    }
+    // mroom1: from here on, the mirrored room's hands (replaces bd122's plain swap at the same place)
+    if (lefty) LeftyPad(&p);
     // swapstick1 (controls revamp): walk with the gun hand's stick, turn with the other. Only the sticks move; the
     // clicks stay on their own controllers (bindable on the Controls page).
     if (*InputSwapSticks()) {
@@ -535,8 +549,8 @@ static void ControlsUpdate() {
     if (state != lastState && GetTickCount() - lastLog > 1000) {
         lastLog = GetTickCount();
         lastState = state;
-        Log("XR: controllers %s, left hand %s, right hand %s", p.active ? "active" : "not seen",
-            p.handValid[0] ? "tracked" : "-", p.handValid[1] ? "tracked" : "-");
+        Log("XR: controllers %s, left hand %s, right hand %s%s", p.active ? "active" : "not seen",
+            p.handValid[0] ? "tracked" : "-", p.handValid[1] ? "tracked" : "-", lefty ? " (left-handed: the mod's hands, swapped)" : "");
     }
 }
 
@@ -646,6 +660,7 @@ void XrSetMenuLayer(ID3D11Texture2D *tex, const float c[3], float yaw, float w, 
     g_menuTex = tex;
     g_menuPose.position = {c[0], c[1], c[2]};
     g_menuPose.orientation = {0, sinf(yaw * 0.5f), 0, cosf(yaw * 0.5f)};
+    if (g_lefty) MirrorPose(&g_menuPose);  // mroom1: given in the mirrored room
     g_menuW = w, g_menuH = h;
     g_menuTick = GetTickCount();
 }
@@ -1522,6 +1537,7 @@ bool XrGetHeadOrientation(float q[4]) {
     g_renderPoseValid = true;
     q[0] = loc.pose.orientation.x, q[1] = loc.pose.orientation.y, q[2] = loc.pose.orientation.z,
     q[3] = loc.pose.orientation.w;
+    if (g_lefty) MirrorQ(q);  // mroom1: g_renderPose stays the real one; what the mod gets is its mirror image
     return true;
 }
 
@@ -1544,17 +1560,21 @@ void XrGetLastPose(float q[4], float p[3]) {
     q[0] = g_renderPose.orientation.x, q[1] = g_renderPose.orientation.y, q[2] = g_renderPose.orientation.z,
     q[3] = g_renderPose.orientation.w;
     p[0] = g_renderPose.position.x, p[1] = g_renderPose.position.y, p[2] = g_renderPose.position.z;
+    if (g_lefty) MirrorQ(q), p[0] = -p[0];  // mroom1
 }
 
 void XrSetSubmitPose(const float q[4], const float p[3]) {
     g_renderPose.orientation = {q[0], q[1], q[2], q[3]};
     g_renderPose.position = {p[0], p[1], p[2]};
+    if (g_lefty) MirrorPose(&g_renderPose);  // mroom1: the pose comes back from the mirrored room
     g_renderPoseValid = true;
 }
 
-void XrSetSubmitEye(int eye, const float q[4], const float p[3]) {
+void XrSetSubmitEye(int eye, const float qIn[4], const float pIn[3]) {
     // Eye position: half the IPD along the head's own x axis.
     float x = (eye == 0 ? -0.5f : 0.5f) * g_ipd;
+    float q[4] = {qIn[0], qIn[1], qIn[2], qIn[3]}, p[3] = {pIn[0], pIn[1], pIn[2]};
+    if (g_lefty) MirrorQ(q), p[0] = -p[0];  // mroom1: back from the mirrored room; the eyes are the real ones (offset after)
     float qx = q[0], qy = q[1], qz = q[2], qw = q[3];
     float ex = x * (1 - 2 * (qy * qy + qz * qz)), ey = x * 2 * (qx * qy + qz * qw), ez = x * 2 * (qx * qz - qy * qw);
     g_pendingEyePose.orientation = {q[0], q[1], q[2], q[3]};

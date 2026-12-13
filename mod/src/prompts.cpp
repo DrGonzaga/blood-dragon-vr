@@ -58,6 +58,9 @@ struct Table {
     int nrep;
     int id[1024];
     const wchar_t *rep[1024];
+    int lang;  // mroom1: the file's language (LeftyLang), for the left-handed word swap
+    DWORD crc[96];  // hudbtn1: the game's hash of each token's action name (CRC-32 of the name; "HUD_" left off)
+    bool hud[96];   // hudbtn1: a [HUD_<Action>] name: only for buttons the game draws itself, beats [<Action>] there
 };
 Table *volatile g_tab;
 wchar_t g_file[MAX_PATH];
@@ -140,12 +143,23 @@ const wchar_t *Rewrite(int id, const wchar_t *t, int n) {
     bool whole = false;
     for (int k = 0; k < tb->nrep; ++k)
         if (tb->id[k] == id) { src = tb->rep[k], sn = (int)wcslen(src), whole = true; break; }
+    // mroom1 (DrGonzaga 5 Dec: "if left handed is selected in the VR menu, the training prompts change as well"): left-handed,
+    // our own words (a whole VR: text, the button names below) name the other hand's controls: they are turned for the real
+    // hands, in the file's language (lefty.cpp). The game's own wording is left alone.
+    wchar_t *lw = nullptr;
+    if (whole && XrLefty() && (lw = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, 8192 * 2)) != nullptr) {
+        const int k = LeftyPromptSwap(tb->lang, src, sn, lw, 8000);
+        if (k >= 0) src = lw, sn = k;
+    }
     // How the game writes a new line in this text: "\n" typed out, a real line break, or (none seen) a real one.
     bool typed = false;
     for (int i = 0; i + 1 < n; ++i)
         if (t[i] == L'\\' && t[i + 1] == L'n') { typed = true; break; }
     wchar_t *b = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, 8192 * 2);
-    if (!b) return nullptr;
+    if (!b) {
+        if (lw) HeapFree(GetProcessHeap(), 0, lw);
+        return nullptr;
+    }
     int m = 0;
     bool hit = whole;
     for (int i = 0; i < sn && m < 8000;) {
@@ -156,7 +170,12 @@ const wchar_t *Rewrite(int id, const wchar_t *t, int n) {
             static wchar_t s_live[64];  // ctl3: the live binding when it differs from the shipped layout (one game thread)
             if (InputTokenLabel(src + i + 1, tl, s_live, 64)) lab = s_live;
             for (int k = 0; k < tb->nlab && !lab; ++k)
-                if (EqN(src + i + 1, tl, tb->act[k])) lab = tb->lab[k];
+                if (EqN(src + i + 1, tl, tb->act[k])) {
+                    lab = tb->lab[k];
+                    static wchar_t s_lefty[96];  // mroom1: the file's name turned for the real hands (one game thread)
+                    const int ln = (int)wcslen(lab), k2 = ln < 90 ? LeftyPromptSwap(tb->lang, lab, ln, s_lefty, 95) : -1;
+                    if (k2 >= 0) s_lefty[k2] = 0, lab = s_lefty;
+                }
             if (lab) {
                 for (const wchar_t *q = lab; *q && m < 8000; ++q) b[m++] = *q;
                 i += tl + 2;
@@ -168,6 +187,7 @@ const wchar_t *Rewrite(int id, const wchar_t *t, int n) {
     }
     const wchar_t *r = hit ? Dup(b, m) : nullptr;
     HeapFree(GetProcessHeap(), 0, b);
+    if (lw) HeapFree(GetProcessHeap(), 0, lw);
     return r;
 }
 void Replace(DWORD *out, const wchar_t *nt) {
@@ -182,6 +202,20 @@ void Replace(DWORD *out, const wchar_t *nt) {
     int n = (int)wcslen(nt);
     if (o && !IsBadWritePtr(o, 0xc) && n <= *(int *)(o + 4) && !IsBadWritePtr(o + 0xc, (n + 1) * 2))
         memcpy(o + 0xc, nt, (n + 1) * 2), *(int *)(o + 4) = n;
+}
+// hudbtn1: the game names an action by the CRC-32 of its name (BD+1004f01e; e.g. ZoomInWorldMap = 0xe25c9cf8)
+DWORD Crc32(const wchar_t *a) {
+    DWORD c = 0xffffffff;
+    for (; *a; ++a) {
+        c ^= (BYTE)*a;
+        for (int k = 0; k < 8; ++k) c = c & 1 ? (c >> 1) ^ 0xedb88320 : c >> 1;
+    }
+    return ~c;
+}
+void HashName(Table *tb, int k) {
+    const wchar_t *a = tb->act[k];
+    tb->hud[k] = (a[0] == L'H' || a[0] == L'h') && (a[1] == L'U' || a[1] == L'u') && (a[2] == L'D' || a[2] == L'd') && a[3] == L'_' && a[4];
+    tb->crc[k] = Crc32(tb->hud[k] ? a + 4 : a);
 }
 Table *LoadTable() {
     HANDLE f = CreateFileW(g_file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -201,6 +235,7 @@ Table *LoadTable() {
     HeapFree(GetProcessHeap(), 0, raw);
     Table *tb = (Table *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(Table));
     if (!tb) return nullptr;
+    tb->lang = LeftyLang(g_file);  // mroom1
     int mode = 0, cur = 0;
     for (wchar_t *p = w; *p;) {
         wchar_t *e = p;
@@ -225,6 +260,7 @@ Table *LoadTable() {
                     while (ve > v && (ve[-1] == L' ' || ve[-1] == L'\t')) --ve;
                     if (ve > v) {
                         memcpy(tb->act[tb->nlab], p + 1, tl * 2), tb->act[tb->nlab][tl] = 0;
+                        HashName(tb, tb->nlab);  // hudbtn1
                         tb->lab[tb->nlab++] = Dup(v, (int)(ve - v));
                     }
                 }
@@ -505,6 +541,102 @@ DWORD __thiscall BdHook(void *tbl, DWORD *out, int mode, int id, DWORD lang) {
         Check(id, out, (DWORD)__builtin_return_address(0), tbl, lang);
     return r;
 }
+// hudbtn1 (DrGonzaga 13 Dec: "press X to pick up bow ... locate all other incorrect prompts and fix"): some buttons are not
+// in any text: game code asks for an action's pad picture itself and puts it on the HUD. The weapon pick-up / swap prompt
+// ("HOLD [picture] BOW", H_WeaponSwapping.feu) asks for WeaponSwap (pad X; Touch B in VR); the cyber-eye overlay asks for
+// ZoomIn, ZoomOut, TakePicture, EquipCamera; takedown and narrative scene prompts go through the second call. Both calls
+// build "<img src='...tx_Button3.png' .../>" (BD+108266aa) from the action's binding. They are hooked here: an action with a
+// name in bdvr-prompts.txt gets the name instead of the picture, the same name the texts use ([HUD_<Action>] beats it here,
+// for a shorter one). Text tokens already named in the file never get this far. Not while the game is paused (its menus'
+// button bars keep their pictures, which match since menuxb1).
+//   BD+10827a51 thiscall(map, char string *out, DWORD *actionHash, a, b, c), ret 0x14, returns out (G)
+//   BD+10827fb1 thiscall(map, char string *out, DWORD *actionHash), ret 8, returns out
+//   BD+1000200e thiscall(char string *, const char *, length): the game's own "set from text" (refcounted, data at +0xc)
+typedef DWORD *(__thiscall *BtnFn)(void *, DWORD *, DWORD *, DWORD, DWORD, DWORD);
+typedef DWORD *(__thiscall *Btn2Fn)(void *, DWORD *, DWORD *);
+typedef void(__thiscall *StrSetAFn)(DWORD *, const char *, int);
+BtnFn g_btnOrig;
+Btn2Fn g_btn2Orig;
+StrSetAFn g_strSetA;
+// The VR name for an action the game draws (UTF-8), or false.
+bool HudButtonName(DWORD hash, char *out, int cap) {
+    Table *tb = g_tab;
+    if (!tb || !g_vrText || GamePaused()) return false;
+    int k = -1;
+    for (int i = 0; i < tb->nlab; ++i)
+        if (tb->crc[i] == hash && (k < 0 || tb->hud[i])) k = i;
+    if (k < 0) {
+        static DWORD s_seen[32];
+        static int s_n;
+        bool seen = false;
+        for (int i = 0; i < s_n && !seen; ++i) seen = s_seen[i] == hash;
+        if (!seen && s_n < 32) {
+            s_seen[s_n++] = hash;
+            Log("prompts: the game draws the button for action %08lx itself and it has no name in the prompt file (its pad picture shows)", (unsigned long)hash);
+        }
+        return false;
+    }
+    const wchar_t *act = tb->hud[k] ? tb->act[k] + 4 : tb->act[k];
+    wchar_t w[96];
+    const wchar_t *lab = nullptr;
+    if (InputTokenLabel(act, (int)wcslen(act), w, 64)) lab = w;  // ctl3: a changed binding
+    else {
+        lab = tb->lab[k];
+        const int ln = (int)wcslen(lab), k2 = ln < 90 ? LeftyPromptSwap(tb->lang, lab, ln, w, 95) : -1;  // mroom1
+        if (k2 >= 0) w[k2] = 0, lab = w;
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, lab, -1, out, cap, nullptr, nullptr);
+    if (n <= 1) return false;
+    static DWORD s_said[48];
+    static int s_ns;
+    bool said = false;
+    for (int i = 0; i < s_ns && !said; ++i) said = s_said[i] == hash;
+    if (!said && s_ns < 48) s_said[s_ns++] = hash, Log("prompts: the game's own button for [%ls] now shows \"%s\"", act, out);
+    return true;
+}
+DWORD *HudButtonSet(DWORD *out, DWORD *hashp) {
+    char name[200];
+    if (!out || !hashp || IsBadReadPtr(hashp, 4) || IsBadWritePtr(out, 4) || !HudButtonName(*hashp, name, 200)) return nullptr;
+    *out = 0;
+    g_strSetA(out, name, (int)strlen(name));
+    return out;
+}
+DWORD *__thiscall BtnHook(void *map, DWORD *out, DWORD *hashp, DWORD a, DWORD b, DWORD c) {
+    if (DWORD *r = HudButtonSet(out, hashp)) return r;
+    return g_btnOrig(map, out, hashp, a, b, c);
+}
+DWORD *__thiscall Btn2Hook(void *map, DWORD *out, DWORD *hashp) {
+    if (DWORD *r = HudButtonSet(out, hashp)) return r;
+    return g_btn2Orig(map, out, hashp);
+}
+// Hooks a function that starts push ebp; mov ebp,esp; sub esp,imm8 (6 bytes) with a jump to hook; returns the original.
+void *HookSub6(BYTE *at, const BYTE *pro, void *hook) {
+    if (IsBadReadPtr(at, 6) || memcmp(at, pro, 6)) return nullptr;
+    BYTE *t = (BYTE *)VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!t) return nullptr;
+    memcpy(t, at, 6);
+    t[6] = 0xe9;
+    *(DWORD *)(t + 7) = (DWORD)(at + 6) - (DWORD)(t + 11);
+    BYTE patch[6] = {0xe9, 0, 0, 0, 0, 0x90};
+    *(DWORD *)(patch + 1) = (DWORD)hook - (DWORD)(at + 5);
+    return PatchBytes(at, patch, 6) ? t : nullptr;
+}
+void HudButtonsInstall(BYTE *bd) {
+    static const BYTE kG[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x34, 0x53, 0x56, 0x57, 0x8b, 0xf9, 0x89, 0x7d, 0xfc, 0xe8};
+    static const BYTE kG2[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x3c, 0x53, 0x56, 0x57, 0x8b, 0xf1, 0xe8};
+    static const BYTE kSet[] = {0x55, 0x8b, 0xec, 0x83, 0x7d, 0x08, 0x00, 0x56, 0x57, 0x8b, 0xf1, 0x74, 0x47, 0x8b, 0x7d, 0x0c};
+    BYTE *g = BdAt(bd, 0x827a51), *g2 = BdAt(bd, 0x827fb1), *set = BdAt(bd, 0x200e);
+    if (IsBadReadPtr(g, sizeof kG) || memcmp(g, kG, sizeof kG) || IsBadReadPtr(g2, sizeof kG2) || memcmp(g2, kG2, sizeof kG2) ||
+        IsBadReadPtr(set, sizeof kSet) || memcmp(set, kSet, sizeof kSet)) {
+        Log("prompts: hudbtn1: the game's button picture calls don't match; buttons the game draws itself keep their pad pictures");
+        return;
+    }
+    g_strSetA = (StrSetAFn)set;
+    g_btn2Orig = (Btn2Fn)HookSub6(g2, kG2, (void *)Btn2Hook);
+    g_btnOrig = (BtnFn)HookSub6(g, kG, (void *)BtnHook);
+    Log("prompts: hudbtn1: buttons the game draws itself use the prompt file's names (%s, %s)", g_btnOrig ? "hooked" : "NOT hooked",
+        g_btn2Orig ? "hooked" : "NOT hooked");
+}
 void LoadList(const wchar_t *def) {
     wchar_t ini[MAX_PATH], buf[400];
     IniPath(ini);
@@ -571,6 +703,7 @@ void PromptsInstallBd(BYTE *bd) {
     *(DWORD *)(patch + 1) = (DWORD)BdHook - (DWORD)(target + 5);
     PatchBytes(target, patch, 9);
     Log("prompts: Blood Dragon text lookup hooked, %d text(s) to hide%s", g_nblock, g_on ? "" : " (switch off)");
+    HudButtonsInstall(bd);  // hudbtn1
 }
 
 bool *PromptsHideOn() { return (bool *)&g_on; }

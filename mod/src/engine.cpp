@@ -81,7 +81,8 @@ static volatile LONG g_ringDone;  // cb1 (review S7): the newest entry that is c
 static volatile LONG g_calls, g_applied, g_flagged;
 static DWORD g_lastApplied;
 
-void EngineForceEye(int eye) { g_forceEye = eye; }
+static void ZoomLodPass(int eye);
+void EngineForceEye(int eye) { g_forceEye = eye, ZoomLodPass(eye); }  // rlscope3: the zoom LOD mode for this picture
 
 bool EngineLastEye(int *eye, float q[4], float p[3]) {
     LONG slot = g_ringDone & 7;
@@ -378,7 +379,114 @@ static void LodFix(float gameFov, float ourFov) {
                          gameFov * 57.2958f, ourFov * 57.2958f, f * 100);
     *k = nk;
 }
+// rlscope1 (FC3 3 Dec, bd180; DrGonzaga: "if I'm reloading but still looking down the sights, I'd like the sights to stay
+// visible"): the game drops its zoom 1-2 s into a reload, so the scope picture went. Our gun and its glass stay where they
+// were: if you were scoped when the reload started and still hold the aim (left trigger), the camera keeps the game's last
+// zoom until the game zooms back in after the reload. rlscope2: once kept, it stays while you aim until the game zooms back
+// in, up to 12 s from the start; letting go of the aim ends it at once. [aim] ScopeThroughReload.
+// Blood Dragon has no reload-animation signal yet (FC3's comes from the player's animation graph): a reload here is the
+// game's X (reload) pressed in the last 3 s, or the magazine run dry in the last 3 s (the game reloads by itself then).
+static bool g_rlScope = true;
+bool *EngineScopeThroughReload() { return &g_rlScope; }
+static volatile bool g_rlKeepNow;  // rlscope3: the scope is being kept through a reload now
+static bool s_rlKeep;
+bool EngineReloadNow() {
+    const DWORD now = GetTickCount(), x = InputPadXTime(), e = AmmoEmptyTime();
+    return (x && now - x < 3000) || (e && now - e < 3000);
+}
+static void ReloadKeepEnd() {  // the game is zoomed by itself again
+    if (s_rlKeep) Log("engine: rlscope1: scope back to the game's zoom");
+    s_rlKeep = false, g_rlKeepNow = false;
+}
+static bool ReloadKeepsZoom(float gameFov) {
+    static DWORD s_rlEnd, s_keepStart;
+    const DWORD now = GetTickCount();
+    const bool rl = EngineReloadNow();
+    if (rl) s_rlEnd = now;
+    bool want = g_rlScope && EngineOnFoot() && InputAimHeld() && !EngineTurret() && !g_scopeGunOff && g_scopeFov > 0.02f && g_scopeFov <= 0.7f;
+    if (want) {
+        if (!s_rlKeep) want = rl && gameFov > 0.7f && g_scopeTick && now - g_scopeTick < 400;  // scoped just before the game let go
+        else want = gameFov > 0.7f && (rl || now - s_rlEnd < 1500 || now - s_keepStart < 12000);  // until the game zooms back in
+    }
+    if (want && !s_rlKeep) s_keepStart = now;
+    if (want != s_rlKeep) Log("engine: rlscope1: %s", want ? "reloading while scoped: the scope stays on" : "scope back to the game's zoom (or aim let go)");
+    s_rlKeep = want, g_rlKeepNow = want;
+    return want;
+}
+// rlscope3 (FC3 4 Dec, DrGonzaga: with the scope kept through a reload "the geometry in the view is culled"): the game has
+// dropped its zoom then, so the scope picture's detail / kill distances (scaled by the view's zoom factor) went back to
+// the unzoomed ones. Blood Dragon works the zoom factor out in one place, BD+100d4718 (sin(record+0x28 / 2) /
+// sin(record+0x38 / 2), called only from the view detail numbers BD+100d47a7), and its read of +0x28 at BD+100d4720 is
+// byte for byte FC3's first site ("movss xmm0,[esi+0x28]", FC3+115b8362; FC3's second site is an inlined copy that Blood
+// Dragon calls instead). That read is now a small stub with a mode per picture: 0 the game's +0x28; 1 +0x38 (zoom 1;
+// unused in Blood Dragon); 3 the game's +0x28 and, when zoomed (below +0x38), remembered (the scope picture while the game
+// zooms); 2 the remembered value (the scope picture while rlscope keeps the zoom through a reload).
+static volatile BYTE g_zoomLodMode;
+static volatile float g_zoomLodKept;
+static int g_zoomLodOk;  // 0 not tried, 1 ready, -1 no match
+// A stub for "movss xmm0,[reg+0x28]" (modrm 0x40 | reg), then jmp back to ret.
+static BYTE *ZoomLodStub(BYTE rm, BYTE *ret) {
+    BYTE *t = (BYTE *)VirtualAlloc(nullptr, 128, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!t) return nullptr;
+    BYTE *p = t, *j38, *jkeep, *jback1, *jback2;
+    auto cmpMode = [&](BYTE v) { *p++ = 0x80, *p++ = 0x3d, *(volatile BYTE **)p = &g_zoomLodMode, p += 4, *p++ = v; };
+    auto jmpBack = [&]() { *p++ = 0xe9, *(int *)p = (int)(ret - (p + 4)), p += 4; };
+    cmpMode(1), *p++ = 0x74, j38 = p++;                                    // je L38
+    cmpMode(2), *p++ = 0x74, jkeep = p++;                                  // je Lkeep
+    *p++ = 0xf3, *p++ = 0x0f, *p++ = 0x10, *p++ = rm, *p++ = 0x28;         // movss xmm0,[r+0x28]
+    cmpMode(3), *p++ = 0x75, jback1 = p++;                                 // jne back
+    *p++ = 0x0f, *p++ = 0x2f, *p++ = rm, *p++ = 0x38;                      // comiss xmm0,[r+0x38]
+    *p++ = 0x73, jback2 = p++;                                             // jae back (not zoomed)
+    *p++ = 0xf3, *p++ = 0x0f, *p++ = 0x11, *p++ = 0x05, *(volatile float **)p = &g_zoomLodKept, p += 4;  // movss [kept],xmm0
+    *jback1 = (BYTE)(p - (jback1 + 1)), *jback2 = (BYTE)(p - (jback2 + 1));
+    jmpBack();
+    *j38 = (BYTE)(p - (j38 + 1));
+    *p++ = 0xf3, *p++ = 0x0f, *p++ = 0x10, *p++ = rm, *p++ = 0x38;         // L38: movss xmm0,[r+0x38]
+    jmpBack();
+    *jkeep = (BYTE)(p - (jkeep + 1));
+    *p++ = 0xf3, *p++ = 0x0f, *p++ = 0x10, *p++ = 0x05, *(volatile float **)p = &g_zoomLodKept, p += 4;  // Lkeep: movss xmm0,[kept]
+    jmpBack();
+    FlushInstructionCache(GetCurrentProcess(), t, p - t);
+    return t;
+}
+// Render thread, before each picture (EngineForceEye).
+static void ZoomLodPass(int eye) {
+    if (g_zoomLodOk < 0 || !g_mod || !g_bloodDragon) return;
+    if (!g_zoomLodOk) {
+        if (!g_rlScope) return;  // installed only when the option is on (switching it on later installs it then)
+        static const BYTE kWas[5] = {0xf3, 0x0f, 0x10, 0x46, 0x28};
+        static const BYTE kHead[8] = {0x55, 0x8b, 0xec, 0x51, 0x56, 0x8b, 0x75, 0x08};
+        BYTE *fn = BdAt(g_mod, 0x100d4718), *c = fn + 8, *stub = nullptr;  // BD+100d4720 (same offset in the Ubisoft build)
+        if (IsBadReadPtr(fn, 13) || memcmp(fn, kHead, 8) || memcmp(c, kWas, 5) || !(stub = ZoomLodStub(kWas[3], c + 5))) {
+            g_zoomLodOk = -1;
+            Log("engine: zoomlod: the zoom factor code at BD+100d4720 doesn't match; the scope's distant detail follows the game's zoom");
+            return;
+        }
+        if (!PatchJmp(c, stub, 5)) {
+            g_zoomLodOk = -1;
+            Log("engine: zoomlod: patch failed at BD+100d4720; the scope's distant detail follows the game's zoom");
+            return;
+        }
+        g_zoomLodOk = 1;
+        Log("engine: zoomlod: ready (rlscope3: the scope keeps its zoomed distant detail through a reload)");
+    }
+    const bool scoped = ScopedNow();
+    BYTE mode = 0;
+    if (scoped && eye == ScopeEyeId()) mode = g_rlKeepNow && g_zoomLodKept > 0 ? 2 : 3;
+    if (!scoped) g_zoomLodKept = 0;
+    if (g_zoomLodMode != mode) {
+        static int s_n;
+        if (s_n < 8 && mode == 2) ++s_n, Log("engine: zoomlod: eye %d draws with the zoom from before the reload (rlscope3)", eye);
+        g_zoomLodMode = mode;
+    }
+}
+static float s_rlWrote;  // rlscope1: the fov this function last left in a camera
+static void ApplyFovInner(BYTE *cam);
 static void ApplyFov(BYTE *cam) {
+    ApplyFovInner(cam);
+    s_rlWrote = *(float *)(cam + 0x228);
+}
+static void ApplyFovInner(BYTE *cam) {
     float tx, ty;
     s_scopeEyeNow = false;
     if (!g_vrFov || !XrGetHeadsetFov(&tx, &ty)) {
@@ -386,6 +494,8 @@ static void ApplyFov(BYTE *cam) {
         return;
     }
     float *fov = (float *)(cam + 0x228), *aspect = (float *)(cam + 0x18);
+    if (*fov > 0.7f && *fov < 2.1f && *aspect > 0.3f && *aspect < 2.0f && ReloadKeepsZoom(*fov)) *fov = g_scopeFov;  // rlscope1
+    else if (*fov > 0.02f && *fov <= 0.7f && *fov != s_rlWrote) ReloadKeepEnd();  // the game zoomed back in by itself (not our own last value)
     if (*fov > 0.02f && *fov <= 0.7f && *aspect > 0.3f && *aspect < 2.0f && EngineOnFoot()) {
         // Zoomed (scope): note it; the scope eye keeps the game's zoom, the
         // other eye (or both, with the scope eye off) gets the headset's fov.
@@ -484,11 +594,14 @@ static struct {
     int errN;
 } g_steer;
 
+// mroom1 (FC3 lefty1): m (a head or hand turn) is the mirrored room's when left-handed: it is applied on the basis with its
+// right axis negated, which gives the real forward and up; the right axis handed back is the real one again.
 static void TurnByHead(const float *r, const float *u, const float *f, const float *m, float *nr, float *nu, float *nf) {
+    const float s = XrLefty() ? -1.f : 1.f;
     for (int i = 0; i < 3; ++i) {
-        nf[i] = -(r[i] * m[0 * 4 + 2] + u[i] * m[1 * 4 + 2] - f[i] * m[2 * 4 + 2]);
-        nu[i] = r[i] * m[0 * 4 + 1] + u[i] * m[1 * 4 + 1] - f[i] * m[2 * 4 + 1];
-        nr[i] = r[i] * m[0 * 4 + 0] + u[i] * m[1 * 4 + 0] - f[i] * m[2 * 4 + 0];
+        nf[i] = -(s * r[i] * m[0 * 4 + 2] + u[i] * m[1 * 4 + 2] - f[i] * m[2 * 4 + 2]);
+        nu[i] = s * r[i] * m[0 * 4 + 1] + u[i] * m[1 * 4 + 1] - f[i] * m[2 * 4 + 1];
+        nr[i] = s * (s * r[i] * m[0 * 4 + 0] + u[i] * m[1 * 4 + 0] - f[i] * m[2 * 4 + 0]);
     }
 }
 
@@ -507,6 +620,7 @@ bool EngineAimBasis(float r[3], float u[3], float f[3], float camFwd[3]) {
         f[0] = g_body[0], f[1] = g_body[1], f[2] = 0, u[0] = u[1] = 0, u[2] = 1;
         Cross(f, u, r);
     }
+    if (XrLefty()) r[0] = -r[0], r[1] = -r[1], r[2] = -r[2];  // mroom1: the basis the mirrored room's hand is put on
     camFwd[0] = g_gameFwd[0], camFwd[1] = g_gameFwd[1], camFwd[2] = sinf(g_gamePitch);
     return true;
 }
@@ -1868,6 +1982,13 @@ static void ApplyHead(BYTE *cam) {
     }
     if (g_cutscene && g_cutSteady) CutsceneView(f, u, (const float *)(cam + 0x1f0));  // cut1
     LevelBasis(f, u, r);
+    // mroom1 (FC3 lefty1): THE way back from the mirrored room. The head's turn and place (h) and everything the mod places
+    // through this view's basis / posAxes are the mirrored room's; on a basis whose right axis is negated they land on their
+    // real directions and places (and frames built on it are mirror images, which is the point: the mirrored gun hold,
+    // sights, hands). The camera itself is written as forward and up only, so the game's own right axis stays real.
+    const bool lefty = XrLefty();
+    const float rReal[3] = {r[0], r[1], r[2]};
+    if (lefty) r[0] = -r[0], r[1] = -r[1], r[2] = -r[2];
     // Eye axes in the world: x = r, y = u, z = -f. Turn the eye by H: new axis = B * H column.
     const float *m = h.m;  // m[row * 4 + col]
     float nf[3], nu[3];
@@ -1939,7 +2060,7 @@ static void ApplyHead(BYTE *cam) {
                         for (int i = 0; i < 3; ++i) uu[i] = gu[i] - nf[i] * k, l += uu[i] * uu[i];
                         if (l > 1e-4f) {
                             l = sqrtf(l);
-                            float rt[3], a = *ScopeReticleTurn() * 0.0174533f, ca = cosf(a), sa = sinf(a);
+                            float rt[3], a = *ScopeReticleTurn() * 0.0174533f * (lefty ? -1.f : 1.f), ca = cosf(a), sa = sinf(a);  // mroom1: the mirrored turn
                             for (int i = 0; i < 3; ++i) uu[i] /= l;
                             Cross(nf, uu, rt);  // right = forward x up
                             for (int i = 0; i < 3; ++i) d[i] = uu[i] * ca + rt[i] * sa;  // turned clockwise
@@ -2107,9 +2228,10 @@ static void ApplyHead(BYTE *cam) {
     const float wu[3] = {0, 0, 1};
     float fr[3], ff[3];
     Cross(f, wu, fr);  // right = forward x up
-    if (fr[0] * fr[0] + fr[1] * fr[1] < 1e-4f) memcpy(fr, r, 12);  // looking straight up/down
+    if (fr[0] * fr[0] + fr[1] * fr[1] < 1e-4f) memcpy(fr, rReal, 12);  // looking straight up/down (mroom1: the REAL right)
     Normalize(fr);
     Cross(wu, fr, ff);
+    if (lefty) fr[0] = -fr[0], fr[1] = -fr[1], fr[2] = -fr[2];  // mroom1: after ff (ff must be the real level forward)
     if (g_6dof) RoomScale(h, base, fr, ff);
     if (g_6dof && !(g_vehicle && g_car[2])) {  // car6: 3DoF in vehicles (DrGonzaga 31 Oct)
         float o[3];
