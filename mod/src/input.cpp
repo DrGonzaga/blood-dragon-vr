@@ -34,6 +34,8 @@ bool InputWheelHeld() { return g_wheelHeld; }
 static volatile DWORD g_aimHeldTick;
 bool InputAimHeld() { return g_aimHeldTick && GetTickCount() - g_aimHeldTick < 150; }
 
+static bool g_otherPads;  // padslot1: [input] OtherPads, the game also sees pads in slots 2-4
+bool *InputOtherPadsPtr() { return &g_otherPads; }
 typedef DWORD(WINAPI *GetStateFn)(DWORD, XINPUT_STATE *);
 static GetStateFn g_origGetState;
 
@@ -809,6 +811,25 @@ static DWORD WINAPI HookGetState(DWORD user, XINPUT_STATE *st) {
         }
     }
     VrPad p;
+    if (user != 0 && user < 4) {
+        // padslot1 (14 Dec, tester report: Touch rumbled non-stop, the game took no buttons): another pad (a real one, or a
+        // virtual one from Steam, DS4Windows, reWASD, ViGEm, a headset app ...) in slot 2-4 can take the game's attention
+        // from our pad 1, and the game's rumble goes to it. While the Touch controllers are live the game sees only pad 1,
+        // unless [input] OtherPads is 1.
+        static DWORD s_seen[4] = {9, 9, 9, 9};
+        if (s_seen[user] != r) {
+            bool first = s_seen[user] == 9;
+            s_seen[user] = r;
+            if (r == ERROR_SUCCESS || !first)
+                Log("input: another pad in slot %lu: %s%s", user + 1, r == ERROR_SUCCESS ? "connected" : "gone",
+                    r == ERROR_SUCCESS && !g_otherPads ? " (hidden from the game while the Touch controllers are live; [input] OtherPads=1 shows it)" : "");
+        }
+        if (!g_otherPads && r == ERROR_SUCCESS && XrGetPad(&p)) {
+            if (st) memset(st, 0, sizeof *st);
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
+        return r;
+    }
     if (user != 0 || !st) return r;
     if (!XrGetPad(&p)) {
         // pad1: report pad 1 as connected (idle) even before the Touch
@@ -990,6 +1011,20 @@ static DWORD WINAPI HookSetState(DWORD user, XINPUT_VIBRATION *v) {
             XINPUT_VIBRATION off = {};
             g_origSetState(user, &off);
             return ERROR_SUCCESS;
+        }
+    }
+    if (user != 0 && user < 4 && v) {
+        // padslot1: say which other pad the game rumbles (once per slot); while that pad is hidden from the game it gets a stop
+        static bool s_logged[4];
+        VrPad p;
+        bool hide = !g_otherPads && XrGetPad(&p);
+        if (!s_logged[user] && (v->wLeftMotorSpeed || v->wRightMotorSpeed))
+            s_logged[user] = true, Log("input: the game rumbles the pad in slot %lu (heavy %u, light %u)%s", user + 1, v->wLeftMotorSpeed, v->wRightMotorSpeed,
+                hide ? ": stopped, that pad is hidden from the game" : "");
+        if (hide) {
+            XINPUT_VIBRATION off = {};
+            g_origSetState(user, &off);
+            return ERROR_DEVICE_NOT_CONNECTED;
         }
     }
     DWORD r = g_origSetState(user, v);

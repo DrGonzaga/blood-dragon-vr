@@ -824,6 +824,7 @@ void InputRumble(float *heavy, float *light);
 float InputRumbleStrength();
 float *InputRumbleStrengthPtr();
 bool *InputRumbleRealPadPtr();
+bool *InputOtherPadsPtr();  // padslot1
 // loot.cpp
 extern bool g_skipLoot;
 // tod1: time of day (tod.cpp)

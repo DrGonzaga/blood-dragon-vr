@@ -314,6 +314,7 @@ void LoadSettings() {
     if (g_damageTaken < 0.25f || g_damageTaken > 5) g_damageTaken = 1;
     *InputRumbleStrengthPtr() = LoadF(L"input", L"RumbleStrength", 1);
     *InputRumbleRealPadPtr() = LoadF(L"input", L"RumbleRealPad", 0) != 0;
+    *InputOtherPadsPtr() = LoadF(L"input", L"OtherPads", 0) != 0;  // padslot1
     *EngineRoomScale() = LoadF(L"vr", L"RoomScale", 1) != 0;
     *EngineRoomStart() = LoadF(L"vr", L"RoomScaleStart", 0.30f);
     *EngineSnapTurn() = LoadF(L"vr", L"SnapTurn", 1) != 0;  // snap1
